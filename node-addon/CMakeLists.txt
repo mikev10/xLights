@@ -14,3 +14,7 @@ add_custom_command(TARGET xlights_node POST_BUILD
         "-DDST_DIR=$<TARGET_FILE_DIR:xlights_node>"
         "-DGLOB_PAT=*.dll"
         -P "${XL_REPO_ROOT}/cmake/safe_copy_dlls.cmake")
+if(WIN32)
+    target_link_libraries(xlights_node PRIVATE delayimp)
+    target_link_options(xlights_node PRIVATE /DELAYLOAD:node.exe)
+endif()
