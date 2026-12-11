@@ -997,3 +997,9 @@ if(XL_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests/unit)
 endif()
+
+# Local proof-of-concept: Node addon on the wx-free core.
+option(XL_BUILD_NODE_ADDON "Build the Node addon proof of concept" OFF)
+if(XL_BUILD_NODE_ADDON)
+    add_subdirectory(node-addon)
+endif()

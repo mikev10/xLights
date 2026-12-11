@@ -1,0 +1,16 @@
+NAME node.exe
+EXPORTS
+napi_create_array
+napi_create_arraybuffer
+napi_create_object
+napi_create_string_utf8
+napi_create_uint32
+napi_define_properties
+napi_get_boolean
+napi_get_cb_info
+napi_get_null
+napi_get_value_int32
+napi_get_value_string_utf8
+napi_set_element
+napi_set_named_property
+napi_module_register

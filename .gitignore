@@ -87,3 +87,7 @@ include/onnxruntime/
 # committed (ci_scripts/fetch_onnxruntime_linux.sh).
 lib/linux/libonnxruntime.so*
 lib/linux/.onnxruntime_version
+
+# Node addon proof of concept
+/build-addon/
+/bin/xlights_node.node
