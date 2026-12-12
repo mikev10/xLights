@@ -47,7 +47,7 @@ export function Preview({ player, nodes }: { player: Player; nodes: PreviewNodes
     const aCol = gl.getAttribLocation(prog, 'aCol'); gl.enableVertexAttribArray(aCol); gl.vertexAttribPointer(aCol, 4, gl.UNSIGNED_BYTE, true, 0, 0)
     const uView = gl.getUniformLocation(prog, 'uView'), uSize = gl.getUniformLocation(prog, 'uSize')
     gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE)
-    gl.clearColor(0.055, 0.063, 0.078, 1)
+    gl.clearColor(0.039, 0.039, 0.039, 1)
 
     const { minX, minY, maxX, maxY } = nodes.bounds
     const bw = Math.max(1e-6, maxX - minX), bh = Math.max(1e-6, maxY - minY)

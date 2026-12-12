@@ -24,6 +24,7 @@ extern "C" const PfnDliHook __pfnDliNotifyHook2 = NodeHostHook;
 #include <string>
 #include <vector>
 #include <limits>
+#include <optional>
 
 #include <spdlog/sinks/null_sink.h>
 #include <spdlog/spdlog.h>
@@ -41,6 +42,9 @@ extern "C" const PfnDliHook __pfnDliNotifyHook2 = NodeHostHook;
 #include "render/EffectLayer.h"
 #include "render/Effect.h"
 #include "render/SequenceFile.h"
+#include "render/CommandExecutor.h"
+#include "render/ValueCurve.h"
+#include "effects/EffectManager.h"
 
 namespace {
 
@@ -160,12 +164,26 @@ void SetNum(napi_env env, napi_value o, const char* name, double d) {
     napi_set_named_property(env, o, name, v);
 }
 
+// Fades are stored as seconds in the effect settings (T_TEXTCTRL_Fadein / T_TEXTCTRL_Fadeout);
+// the core renders them as a linear ramp over that many frames (PixelBuffer.cpp).
+const char* kFadeIn = "T_TEXTCTRL_Fadein";
+const char* kFadeOut = "T_TEXTCTRL_Fadeout";
+
+int ReadFadeMs(Effect* ef, const char* key) {
+    const std::string v = ef->GetSetting(key);
+    if (v.empty()) return 0;
+    double sec = atof(v.c_str());
+    return sec > 0 ? (int)std::llround(sec * 1000.0) : 0;
+}
+
 std::atomic<bool> g_rendering{ false };
+bool g_dirty = false;
 
 // openSequence(path) -> { durationMs, frameMs, frames, channels, mediaFile } | null
 napi_value OpenSequence(napi_env env, napi_callback_info info) {
     std::string path = ArgString(env, info);
     if (!g_ctx || g_rendering || !g_ctx->OpenSequence(path)) return Null(env);
+    g_dirty = false;
     auto& sd = g_ctx->GetSeqData();
     napi_value o;
     napi_create_object(env, &o);
@@ -243,7 +261,11 @@ napi_value RenderAsync(napi_env env, napi_callback_info) {
     napi_create_string_utf8(env, "xlights.render", NAPI_AUTO_LENGTH, &name);
     napi_create_async_work(env, nullptr, name,
         [](napi_env, void* data) {
-            static_cast<RenderJob*>(data)->ok = g_ctx && g_ctx->RenderAndWait(0);
+            if (!g_ctx) return;
+            // Edits can leave stale pixels where an effect used to be; start from black.
+            auto& sd = g_ctx->GetSeqData();
+            for (unsigned f = 0; f < sd.NumFrames(); ++f) sd[f].Zero();
+            static_cast<RenderJob*>(data)->ok = g_ctx->RenderAndWait(0);
         },
         [](napi_env env, napi_status, void* data) {
             RenderJob* j = static_cast<RenderJob*>(data);
@@ -376,6 +398,185 @@ napi_value GetPreviewNodes(napi_env env, napi_callback_info cbinfo) {
     return o;
 }
 
+// ---------------- per-effect state and timeline preview descriptors ----------------
+std::string Hex(const xlColor& c) {
+    char b[8];
+    snprintf(b, sizeof b, "#%02x%02x%02x", c.red, c.green, c.blue);
+    return b;
+}
+
+napi_value ColorArray(napi_env env, const std::vector<xlColor>& cs, size_t from = 0, bool dupLast = false) {
+    napi_value arr;
+    napi_create_array(env, &arr);
+    uint32_t k = 0;
+    for (size_t i = from; i < cs.size(); ++i) napi_set_element(env, arr, k++, Str(env, Hex(cs[i])));
+    if (dupLast && !cs.empty()) napi_set_element(env, arr, k++, Str(env, Hex(cs.back())));
+    return arr;
+}
+
+void SetStr(napi_env env, napi_value o, const char* name, const std::string& s) {
+    napi_set_named_property(env, o, name, Str(env, s));
+}
+
+// Mirrors each effect's DrawEffectBackground (src-core/effects/*Effect.cpp) from settings + palette, with
+// no render needed. Returns nullptr (omit) when the effect has no background or needs a palette it lacks.
+napi_value PreviewFor(napi_env env, Effect* ef) {
+    const std::string& n = ef->GetEffectName();
+    const SettingsMap& st = ef->GetSettings();
+    const auto& pal = ef->GetPalette();
+    const size_t ps = pal.size();
+    napi_value o;
+    auto mk = [&](const char* kind) { napi_create_object(env, &o); SetStr(env, o, "kind", kind); };
+    if (n == "Servo") { // line: value 0..1 over time; palette not needed
+        if (st.GetBool("E_CHECKBOX_Timing_Track")) return nullptr; // driven by a timing track: only known after render
+        std::unique_ptr<ValueCurve> vc;
+        const std::string vcs = st.Get("E_VALUECURVE_Servo", "");
+        if (!vcs.empty()) {
+            vc = std::make_unique<ValueCurve>(vcs);
+            if (vc->IsActive()) { vc->SetLimits(0, 1000); vc->SetDivisor(10); } else vc.reset();
+        }
+        const double a = st.Get("E_SLIDER_Servo", "").empty() ? st.GetDouble("E_TEXTCTRL_Servo", 0.0) : st.GetDouble("E_SLIDER_Servo", 0.0);
+        const double b = st.GetDouble("E_TEXTCTRL_EndValue", 0.0);
+        mk("line");
+        napi_value pts;
+        napi_create_array(env, &pts);
+        const int steps = vc ? 64 : 1;
+        for (int i = 0; i <= steps; ++i) {
+            const double t = (double)i / steps;
+            double v = vc ? vc->GetOutputValueAtDivided((float)t, ef->GetStartTimeMS(), ef->GetEndTimeMS()) : a + (b - a) * t;
+            v = std::min(1.0, std::max(0.0, v / 100.0));
+            napi_value p, x, y;
+            napi_create_array(env, &p);
+            napi_create_double(env, t, &x); napi_create_double(env, v, &y);
+            napi_set_element(env, p, 0, x); napi_set_element(env, p, 1, y);
+            napi_set_element(env, pts, (uint32_t)i, p);
+        }
+        napi_set_named_property(env, o, "points", pts);
+        SetStr(env, o, "color", "#ffff00");
+        return o;
+    }
+    if (ps == 0) return nullptr;
+    if (n == "On") {
+        mk("ramp");
+        SetStr(env, o, "color", Hex(pal[0]));
+        SetNum(env, o, "startPct", st.GetInt("E_TEXTCTRL_Eff_On_Start", 100));
+        SetNum(env, o, "endPct", st.GetInt("E_TEXTCTRL_Eff_On_End", 100));
+        napi_value sh; napi_get_boolean(env, st.GetInt("E_CHECKBOX_On_Shimmer", 0) > 0, &sh);
+        napi_set_named_property(env, o, "shimmer", sh);
+        return o;
+    }
+    if (n == "Twinkle") {
+        const SettingsMap& pm = ef->GetPaletteMap();
+        float a, b;
+        const std::string vcs = pm.Get("C_VALUECURVE_Brightness", "");
+        if (vcs.empty()) { a = b = (float)std::min(100, pm.GetInt("C_SLIDER_Brightness", 100)); }
+        else {
+            ValueCurve vc(vcs);
+            a = std::min(100.0f, vc.GetOutputValueAt(0.0f, ef->GetStartTimeMS(), ef->GetEndTimeMS()));
+            b = std::min(100.0f, vc.GetOutputValueAt(1.0f, ef->GetStartTimeMS(), ef->GetEndTimeMS()));
+        }
+        mk("ramp");
+        SetStr(env, o, "color", Hex(pal[0]));
+        SetNum(env, o, "startPct", a);
+        SetNum(env, o, "endPct", b);
+        return o;
+    }
+    if (n == "Color Wash") {
+        mk("gradient");
+        std::vector<xlColor> cs(pal.begin(), pal.end());
+        if (st.GetBool("E_CHECKBOX_ColorWash_CircularPalette")) cs.push_back(cs[0]);
+        napi_set_named_property(env, o, "colors", ColorArray(env, cs));
+        return o;
+    }
+    if (n == "Morph") {
+        int hs = 0, he = 1, ts = 2, te = 3;
+        switch (ps) {
+        case 1: hs = he = ts = te = 0; break;
+        case 2: hs = he = 0; ts = te = 1; break;
+        case 3: hs = he = 0; ts = 1; te = 2; break;
+        default: break;
+        }
+        if (st.GetInt("E_CHECKBOX_MorphUseHeadStartColor", 0) > 0) ts = hs;
+        if (st.GetInt("E_CHECKBOX_MorphUseHeadEndColor", 0) > 0) te = he;
+        mk("headTail");
+        SetNum(env, o, "headPct", st.GetInt("E_SLIDER_MorphDuration", 20));
+        napi_set_named_property(env, o, "headColors", ColorArray(env, { pal[hs], pal[he] }));
+        std::vector<xlColor> tail;
+        if (ps <= 4) tail = { pal[ts], pal[te] }; else tail.assign(pal.begin() + 2, pal.end());
+        napi_set_named_property(env, o, "tailColors", ColorArray(env, tail));
+        return o;
+    }
+    if (n == "Fan") { // head and tail both blend through the whole palette
+        std::vector<xlColor> cs(pal.begin(), pal.end());
+        mk("headTail");
+        SetNum(env, o, "headPct", st.GetInt("E_SLIDER_Fan_Duration", 80));
+        napi_set_named_property(env, o, "headColors", ColorArray(env, cs));
+        napi_set_named_property(env, o, "tailColors", ColorArray(env, cs));
+        return o;
+    }
+    if (n == "Galaxy") { // solid head in the first colour, tail blends through the palette (last colour held)
+        std::vector<xlColor> cs(pal.begin(), pal.end());
+        mk("headTail");
+        SetNum(env, o, "headPct", st.GetInt("E_SLIDER_Galaxy_Duration", 20));
+        napi_set_named_property(env, o, "headColors", ColorArray(env, { pal[0] }));
+        napi_set_named_property(env, o, "tailColors", ColorArray(env, cs, 0, true));
+        return o;
+    }
+    if (n == "Shockwave" || n == "Ripple") { // palette gradient repeated per cycle, or once per timing mark
+        const bool shock = n == "Shockwave";
+        std::vector<std::pair<double, double>> spans;
+        const std::string track = st.Get(shock ? "E_CHOICE_Shockwave_TimingTrack" : "E_CHOICE_Ripple_TimingTrack", "");
+        const int len = ef->GetEndTimeMS() - ef->GetStartTimeMS();
+        if (!track.empty() && len > 0 && g_ctx) {
+            Element* te = g_ctx->GetSequenceElements().GetElement(track);
+            EffectLayer* tl = (te && te->GetType() == ElementType::ELEMENT_TYPE_TIMING) ? te->GetEffectLayer(0) : nullptr;
+            if (tl) {
+                for (int j = 0; j < tl->GetEffectCount(); ++j) {
+                    Effect* m = tl->GetEffect(j);
+                    if (m->GetStartTimeMS() < ef->GetStartTimeMS()) continue;
+                    if (m->GetStartTimeMS() > ef->GetEndTimeMS()) break;
+                    spans.push_back({ (double)(m->GetStartTimeMS() - ef->GetStartTimeMS()) / len,
+                                      (double)(std::min(m->GetEndTimeMS(), ef->GetEndTimeMS()) - ef->GetStartTimeMS()) / len });
+                }
+            }
+        }
+        if (spans.empty()) {
+            if (!shock) return nullptr; // Ripple draws nothing without marks
+            const int cycles = std::max(1, st.GetInt("E_SLIDER_Shockwave_Cycles", 1));
+            for (int i = 0; i < cycles; ++i) spans.push_back({ (double)i / cycles, (double)(i + 1) / cycles });
+        }
+        mk("bands");
+        std::vector<xlColor> cs(pal.begin(), pal.end());
+        napi_set_named_property(env, o, "colors", ColorArray(env, cs));
+        napi_value arr;
+        napi_create_array(env, &arr);
+        for (uint32_t i = 0; i < spans.size(); ++i) {
+            napi_value p, x, y;
+            napi_create_array(env, &p);
+            napi_create_double(env, spans[i].first, &x); napi_create_double(env, spans[i].second, &y);
+            napi_set_element(env, p, 0, x); napi_set_element(env, p, 1, y);
+            napi_set_element(env, arr, i, p);
+        }
+        napi_set_named_property(env, o, "spans", arr);
+        return o;
+    }
+    return nullptr;
+}
+
+// Adds locked, renderDisabled, inTransition/outTransition (omitted when Fade) and preview to an effect object.
+void AddEffectState(napi_env env, napi_value fo, Effect* ef) {
+    napi_value b;
+    napi_get_boolean(env, ef->IsLocked(), &b);
+    napi_set_named_property(env, fo, "locked", b);
+    napi_get_boolean(env, ef->IsEffectRenderDisabled(), &b);
+    napi_set_named_property(env, fo, "renderDisabled", b);
+    for (const char* dir : { "In", "Out" }) {
+        const std::string t = ef->GetSetting(std::string("T_CHOICE_") + dir + "_Transition_Type");
+        if (!t.empty() && t != "Fade") SetStr(env, fo, dir[0] == 'I' ? "inTransition" : "outTransition", t);
+    }
+    if (napi_value p = PreviewFor(env, ef)) napi_set_named_property(env, fo, "preview", p);
+}
+
 // getSequenceElements() -> [{ name, type, layers: [[{name,startMs,endMs}]] }]
 napi_value GetSequenceElements(napi_env env, napi_callback_info) {
     napi_value result;
@@ -395,6 +596,21 @@ napi_value GetSequenceElements(napi_env env, napi_callback_info) {
         }
         napi_value eo, layers;
         napi_create_object(env, &eo);
+        SetNum(env, eo, "index", row);
+        {
+            // Single-colour strings and channel blocks mask effect colours (EffectsGrid::DrawEffectBackground).
+            Model* m = g_ctx->AllModels[e->GetModelName()];
+            if (m && e->GetType() != ElementType::ELEMENT_TYPE_TIMING) {
+                xlColor mask = xlColor::NilColor();
+                if (m->GetDisplayAs() == DisplayAsType::ChannelBlock) {
+                    auto* se = dynamic_cast<StrandElement*>(e);
+                    mask = se ? m->GetNodeMaskColor(se->GetStrand()) : xlWHITE;
+                } else if (m->GetStringType().rfind("Single Color", 0) == 0 || m->GetStringType() == "Node Single Color") {
+                    mask = m->GetNodeMaskColor(0);
+                }
+                if (!mask.IsNilColor() && mask != xlWHITE) SetStr(env, eo, "singleColor", Hex(mask));
+            }
+        }
         napi_set_named_property(env, eo, "name", Str(env, e->GetName()));
         napi_set_named_property(env, eo, "type", Str(env, type));
         napi_create_array(env, &layers);
@@ -408,9 +624,13 @@ napi_value GetSequenceElements(napi_env env, napi_callback_info) {
                     if (!ef) continue;
                     napi_value fo;
                     napi_create_object(env, &fo);
+                    SetNum(env, fo, "id", (double)ef->GetUid());
                     napi_set_named_property(env, fo, "name", Str(env, ef->GetEffectName()));
                     SetNum(env, fo, "startMs", ef->GetStartTimeMS());
                     SetNum(env, fo, "endMs", ef->GetEndTimeMS());
+                    SetNum(env, fo, "fadeInMs", ReadFadeMs(ef, kFadeIn));
+                    SetNum(env, fo, "fadeOutMs", ReadFadeMs(ef, kFadeOut));
+                    AddEffectState(env, fo, ef);
                     napi_set_element(env, la, k, fo);
                 }
             }
@@ -420,6 +640,242 @@ napi_value GetSequenceElements(napi_env env, napi_callback_info) {
         napi_set_element(env, result, row++, eo);
     }
     return result;
+}
+
+// ---------------- editing ----------------
+
+struct Args {
+    napi_env env; napi_value v[6]; size_t argc = 6;
+    Args(napi_env e, napi_callback_info info) : env(e) { napi_get_cb_info(e, info, &argc, v, nullptr, nullptr); }
+    std::string str(size_t i) const {
+        if (i >= argc) return "";
+        size_t len = 0;
+        if (napi_get_value_string_utf8(env, v[i], nullptr, 0, &len) != napi_ok) return "";
+        std::string s(len, '\0');
+        napi_get_value_string_utf8(env, v[i], s.data(), len + 1, &len);
+        return s;
+    }
+    double num(size_t i, double def = -1) const {
+        double d = def;
+        if (i < argc && napi_get_value_double(env, v[i], &d) != napi_ok) d = def;
+        return d;
+    }
+};
+
+bool CanEdit() { return g_ctx && g_ctx->IsSequenceLoaded() && !g_rendering; }
+
+int Snap(double ms) {
+    int f = g_ctx->GetSeqData().FrameTime();
+    if (f <= 0) f = 50;
+    return (int)(std::llround(ms / f) * f);
+}
+
+EffectLayer* FindLayer(const std::string& element, int layer) {
+    Element* e = g_ctx->GetSequenceElements().GetElement(element);
+    if (!e || layer < 0 || (size_t)layer >= e->GetEffectLayerCount()) return nullptr;
+    return e->GetEffectLayer(layer);
+}
+
+Effect* FindEffect(double id, EffectLayer** layerOut = nullptr) {
+    SequenceElements& se = g_ctx->GetSequenceElements();
+    const SeqObjectId uid = (SeqObjectId)id;
+    for (size_t i = 0; i < se.GetElementCount(); ++i) {
+        Element* e = se.GetElement(i);
+        if (!e) continue;
+        for (size_t l = 0; l < e->GetEffectLayerCount(); ++l) {
+            EffectLayer* layer = e->GetEffectLayer((int)l);
+            if (!layer) continue;
+            if (Effect* ef = layer->GetEffectFromUid(uid)) {
+                if (layerOut) *layerOut = layer;
+                return ef;
+            }
+        }
+    }
+    return nullptr;
+}
+
+bool Overlaps(EffectLayer* layer, int s, int e, const Effect* ignore) {
+    for (int i = 0; i < layer->GetEffectCount(); ++i) {
+        Effect* o = layer->GetEffect(i);
+        if (!o || o == ignore) continue;
+        if (s < o->GetEndTimeMS() && e > o->GetStartTimeMS()) return true;
+    }
+    return false;
+}
+
+std::string FadeStr(int ms) {
+    char b[32];
+    snprintf(b, sizeof b, "%.3f", ms / 1000.0);
+    std::string s = b;
+    while (!s.empty() && s.back() == '0') s.pop_back();
+    if (!s.empty() && s.back() == '.') s.pop_back();
+    return s;
+}
+
+// Clamp (in,out) to >= 0, frame multiples, in + out <= effect length. Writes only if different.
+bool ApplyFades(Effect* ef, int in, int out) {
+    int f = g_ctx->GetSeqData().FrameTime();
+    if (f <= 0) f = 50;
+    const int len = ef->GetEndTimeMS() - ef->GetStartTimeMS();
+    in = std::max(0, (int)(std::llround((double)in / f) * f));
+    out = std::max(0, (int)(std::llround((double)out / f) * f));
+    in = std::min(in, len);
+    out = std::min(out, len - in);
+    if (in == ReadFadeMs(ef, kFadeIn) && out == ReadFadeMs(ef, kFadeOut)) return true;
+    SettingsChange sc;
+    sc.keys[kFadeIn] = in > 0 ? std::optional<std::string>(FadeStr(in)) : std::nullopt;
+    sc.keys[kFadeOut] = out > 0 ? std::optional<std::string>(FadeStr(out)) : std::nullopt;
+    return g_ctx->GetSequenceElements().GetCommandExecutor().ModifyEffect(ef, std::nullopt, sc, SettingsChange{}, false);
+}
+
+napi_value EffectObj(napi_env env, Effect* ef) {
+    napi_value fo;
+    napi_create_object(env, &fo);
+    SetNum(env, fo, "id", (double)ef->GetUid());
+    napi_set_named_property(env, fo, "name", Str(env, ef->GetEffectName()));
+    SetNum(env, fo, "startMs", ef->GetStartTimeMS());
+    SetNum(env, fo, "endMs", ef->GetEndTimeMS());
+    SetNum(env, fo, "fadeInMs", ReadFadeMs(ef, kFadeIn));
+    SetNum(env, fo, "fadeOutMs", ReadFadeMs(ef, kFadeOut));
+    AddEffectState(env, fo, ef);
+    return fo;
+}
+
+// What the desktop colour panel gives a newly created effect: ColorPanel::SetDefaultPalette colours with
+// slots 1 and 2 ticked (white, red), serialised like ColorPanel::GetColorString.
+const char* kDefaultPalette =
+    "C_BUTTON_Palette1=#FFFFFF,C_CHECKBOX_Palette1=1,C_BUTTON_Palette2=#FF0000,C_CHECKBOX_Palette2=1,"
+    "C_BUTTON_Palette3=#00FF00,C_BUTTON_Palette4=#0000FF,C_BUTTON_Palette5=#FFFF00,"
+    "C_BUTTON_Palette6=#000000,C_BUTTON_Palette7=#00FFFF,C_BUTTON_Palette8=#FF00FF";
+
+napi_value GetEffectNames(napi_env env, napi_callback_info) {
+    napi_value arr;
+    napi_create_array(env, &arr);
+    if (!g_ctx) return arr;
+    auto& em = g_ctx->GetEffectManager();
+    uint32_t k = 0;
+    for (size_t i = 0; i < em.size(); ++i) {
+        const std::string& n = em.GetEffectName((int)i);
+        if (!n.empty()) napi_set_element(env, arr, k++, Str(env, n));
+    }
+    return arr;
+}
+
+// addEffect(elementName, layerIndex, effectName, startMs, endMs)
+napi_value AddEffect(napi_env env, napi_callback_info info) {
+    Args a(env, info);
+    if (!CanEdit() || a.argc < 5) return Null(env);
+    EffectLayer* layer = FindLayer(a.str(0), (int)a.num(1));
+    const std::string name = a.str(2);
+    if (!layer || !g_ctx->GetEffectManager().GetEffect(name)) return Null(env);
+    int s = Snap(a.num(3)), e = Snap(a.num(4));
+    if (s < 0 || e <= s || Overlaps(layer, s, e, nullptr)) return Null(env);
+    Effect* ef = g_ctx->GetSequenceElements().GetCommandExecutor().AddEffect(layer, name, "", kDefaultPalette, s, e, 0, false, false);
+    if (!ef) return Null(env);
+    g_dirty = true;
+    return EffectObj(env, ef);
+}
+
+// moveEffect(id, elementName, layerIndex, startMs, endMs)
+napi_value MoveEffect(napi_env env, napi_callback_info info) {
+    Args a(env, info);
+    if (!CanEdit() || a.argc < 5) return Bool(env, false);
+    EffectLayer* srcLayer = nullptr;
+    Effect* ef = FindEffect(a.num(0), &srcLayer);
+    EffectLayer* dst = FindLayer(a.str(1), (int)a.num(2));
+    if (!ef || !dst) return Bool(env, false);
+    int s = Snap(a.num(3)), e = Snap(a.num(4));
+    if (s < 0 || e <= s || Overlaps(dst, s, e, ef) || ef->IsLocked()) return Bool(env, false);
+    auto& exec = g_ctx->GetSequenceElements().GetCommandExecutor();
+    if (dst == srcLayer) {
+        if (!exec.MoveEffect(ef, s, e, false)) return Bool(env, false);
+        ApplyFades(ef, ReadFadeMs(ef, kFadeIn), ReadFadeMs(ef, kFadeOut)); // keep fades within the new length
+    } else {
+        // Different row: re-create on the target layer keeping settings, palette and id.
+        const std::string name = ef->GetEffectName(), set = ef->GetSettingsAsString(), pal = ef->GetPaletteAsString();
+        const SeqObjectId uid = ef->GetUid();
+        if (!exec.DeleteEffect(ef, false)) return Bool(env, false);
+        Effect* n = exec.AddEffect(dst, name, set, pal, s, e, 0, false, false);
+        if (!n) return Bool(env, false);
+        n->SetUid(uid);
+        ApplyFades(n, ReadFadeMs(n, kFadeIn), ReadFadeMs(n, kFadeOut));
+    }
+    g_dirty = true;
+    return Bool(env, true);
+}
+
+napi_value DeleteEffect(napi_env env, napi_callback_info info) {
+    Args a(env, info);
+    if (!CanEdit() || a.argc < 1) return Bool(env, false);
+    Effect* ef = FindEffect(a.num(0));
+    if (!ef || ef->IsLocked()) return Bool(env, false);
+    if (!g_ctx->GetSequenceElements().GetCommandExecutor().DeleteEffect(ef, false)) return Bool(env, false);
+    g_dirty = true;
+    return Bool(env, true);
+}
+
+// copyEffect(id, elementName, layerIndex, startMs) -> {id,name,startMs,endMs} | null
+napi_value CopyEffect(napi_env env, napi_callback_info info) {
+    Args a(env, info);
+    if (!CanEdit() || a.argc < 4) return Null(env);
+    Effect* src = FindEffect(a.num(0));
+    EffectLayer* dst = FindLayer(a.str(1), (int)a.num(2));
+    if (!src || !dst) return Null(env);
+    const int len = src->GetEndTimeMS() - src->GetStartTimeMS();
+    const int s = Snap(a.num(3)), e = s + len;
+    if (s < 0 || len <= 0 || Overlaps(dst, s, e, nullptr)) return Null(env);
+    Effect* ef = g_ctx->GetSequenceElements().GetCommandExecutor().AddEffect(
+        dst, src->GetEffectName(), src->GetSettingsAsString(), src->GetPaletteAsString(), s, e, 0, false, false);
+    if (!ef) return Null(env);
+    g_dirty = true;
+    return EffectObj(env, ef);
+}
+
+// getEffectSettings(id) -> { settings, palette } | null  (raw core strings; display/diagnostics)
+napi_value GetEffectSettings(napi_env env, napi_callback_info info) {
+    Args a(env, info);
+    if (!g_ctx || !g_ctx->IsSequenceLoaded() || a.argc < 1) return Null(env);
+    Effect* ef = FindEffect(a.num(0));
+    if (!ef) return Null(env);
+    napi_value o;
+    napi_create_object(env, &o);
+    napi_set_named_property(env, o, "settings", Str(env, ef->GetSettingsAsString()));
+    napi_set_named_property(env, o, "palette", Str(env, ef->GetPaletteAsString()));
+    return o;
+}
+
+// setEffectFades(id, fadeInMs, fadeOutMs) -> { fadeInMs, fadeOutMs } | null
+napi_value SetEffectFades(napi_env env, napi_callback_info info) {
+    Args a(env, info);
+    if (!CanEdit() || a.argc < 3) return Null(env);
+    Effect* ef = FindEffect(a.num(0));
+    if (!ef || ef->IsLocked()) return Null(env);
+    if (!ApplyFades(ef, (int)a.num(1, 0), (int)a.num(2, 0))) return Null(env);
+    g_dirty = true;
+    napi_value o;
+    napi_create_object(env, &o);
+    SetNum(env, o, "fadeInMs", ReadFadeMs(ef, kFadeIn));
+    SetNum(env, o, "fadeOutMs", ReadFadeMs(ef, kFadeOut));
+    return o;
+}
+
+napi_value IsDirty(napi_env env, napi_callback_info) { return Bool(env, g_dirty); }
+
+napi_value SaveSequence(napi_env env, napi_callback_info) {
+    if (!CanEdit()) return Bool(env, false);
+    SequenceFile* sf = g_ctx->GetOpenSequenceFile();
+    if (!sf) return Bool(env, false);
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    fs::path p(sf->GetFullPath());
+    fs::path bak = p; bak += ".modernui.bak";
+    if (!fs::exists(bak, ec)) {
+        fs::copy_file(p, bak, ec);
+        if (ec) return Bool(env, false);
+    }
+    if (!sf->Save(g_ctx->GetSequenceElements())) return Bool(env, false);
+    g_dirty = false;
+    return Bool(env, true);
 }
 
 napi_value Close(napi_env env, napi_callback_info) {
@@ -433,6 +889,15 @@ napi_value Init(napi_env env, napi_value exports) {
         { "loadShow", nullptr, LoadShow, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "openSequence", nullptr, OpenSequence, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "renderAsync", nullptr, RenderAsync, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "getEffectNames", nullptr, GetEffectNames, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "addEffect", nullptr, AddEffect, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "moveEffect", nullptr, MoveEffect, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "deleteEffect", nullptr, DeleteEffect, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "copyEffect", nullptr, CopyEffect, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "getEffectSettings", nullptr, GetEffectSettings, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "setEffectFades", nullptr, SetEffectFades, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "isDirty", nullptr, IsDirty, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "saveSequence", nullptr, SaveSequence, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "getPreviews", nullptr, GetPreviews, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "getPreviewNodes", nullptr, GetPreviewNodes, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "getSequenceElements", nullptr, GetSequenceElements, nullptr, nullptr, nullptr, napi_default, nullptr },

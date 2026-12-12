@@ -10,13 +10,53 @@ export interface PreviewNodes {
   bounds: { minX: number; minY: number; maxX: number; maxY: number }
   placeholder: boolean
 }
-export interface TimelineEffect { name: string; startMs: number; endMs: number }
-export interface TimelineElement { name: string; type: string; layers: TimelineEffect[][] }
+/** Timeline background drawn from an effect's settings + palette (mirrors the core's DrawEffectBackground). Colours are #rrggbb.
+ *  ramp: solid colour, height startPct..endPct of the row (On, Twinkle); shimmer = On's shimmer stripes.
+ *  gradient: horizontal blend through colors, evenly spaced (Color Wash).
+ *  headTail: first headPct percent of the width blends through headColors (thick band), the rest through tailColors (thinner band) (Morph, Fan, Galaxy).
+ *  bands: the colors gradient repeated across each [t0,t1] span (t as 0..1 of the effect) (Shockwave cycles or timing marks; Ripple marks).
+ *  line: polyline of [t, v] with t and v in 0..1, v=1 at the top (Servo). */
+export type EffectPreview =
+  | { kind: 'ramp'; color: string; startPct: number; endPct: number; shimmer?: boolean }
+  | { kind: 'gradient'; colors: string[] }
+  | { kind: 'headTail'; headPct: number; headColors: string[]; tailColors: string[] }
+  | { kind: 'bands'; colors: string[]; spans: [number, number][] }
+  | { kind: 'line'; color: string; points: [number, number][] }
+export interface TimelineEffect {
+  id: number; name: string; startMs: number; endMs: number; fadeInMs?: number; fadeOutMs?: number
+  locked?: boolean; renderDisabled?: boolean
+  /** transition type name; absent when "Fade" (the default) */
+  inTransition?: string; outTransition?: string
+  preview?: EffectPreview
+}
+/** All transition type names the core knows (Blending.json), "Fade" being the default. */
+export const TRANSITION_TYPES = ['Blend', 'Blinds', 'Blobs', 'Bow Tie', 'Circle Explode', 'Circles', 'Circular Swirl', 'Clock', 'Dissolve', 'Doorway', 'Fade', 'Fold', 'From Middle', 'Pinwheel', 'Shatter', 'Slide Bars', 'Slide Checks', 'Square Explode', 'Star', 'Swap', 'Wipe', 'Zoom'] as const
+/** singleColor: #rrggbb when the model is a single-colour string / channel block; effect colours are masked by it. */
+export interface TimelineElement { name: string; type: string; layers: TimelineEffect[][]; index?: number; singleColor?: string }
 export interface SequenceFile { name: string; path: string }
 export interface LoadedShow { dir: string; name: string; models: string[]; sequences: SequenceFile[] }
 export interface OpenResult { info: SequenceInfo; hasAudio: boolean; elements: TimelineElement[] | null; capabilities: Capabilities; previews: string[] | null; preview: string }
-export interface Capabilities { renderAsync: boolean; previewNodes: boolean; sequenceElements: boolean; previews: boolean }
+export interface Capabilities { renderAsync: boolean; previewNodes: boolean; sequenceElements: boolean; previews: boolean; edit: 'real' | 'mock' | 'none' }
 export type RenderState = { phase: 'idle' | 'rendering' | 'done' | 'error'; message?: string }
+
+export type LayoutPrefs = {
+  effects: 'row' | 'panel'          // default 'row'
+  preview: 'window' | 'docked'      // default 'window'
+  iconSize: 's' | 'm' | 'l'         // default 'm'  (21 / 28 / 34 px)
+  overflow: 'wrap' | 'scroll'       // default 'wrap'
+  panels: Record<StaticPanelId, 'docked' | 'window' | 'closed'>   // default all 'docked'
+}
+export type StaticPanelId = 'settings' | 'colours' | 'layer' | 'about'
+export type PanelId = StaticPanelId | `effect:${number}`
+export const STATIC_PANELS: StaticPanelId[] = ['settings', 'colours', 'layer', 'about']
+export const PANEL_TITLES: Record<StaticPanelId, string> = { settings: 'Effect settings', colours: 'Colours', layer: 'Layer', about: 'About this effect' }
+export const DEFAULT_LAYOUT: LayoutPrefs = {
+  effects: 'row', preview: 'window', iconSize: 'm', overflow: 'wrap',
+  panels: { settings: 'docked', colours: 'docked', layer: 'docked', about: 'docked' },
+}
+
+/** Playhead message from the main window to the preview window. */
+export interface PlayheadMsg { timeMs: number; playing: boolean }
 
 export interface XlApi {
   startupArgs(): Promise<{ show?: string; sequence?: string }>
@@ -26,6 +66,48 @@ export interface XlApi {
   render(): Promise<boolean>
   getPreviewNodes(name?: string): Promise<PreviewNodes | null>
   setPreviewChoice(name: string): Promise<void>
+  getEffectNames(): Promise<string[]>
+  getElements(): Promise<TimelineElement[] | null>
+  addEffect(el: string, layer: number, name: string, startMs: number, endMs: number): Promise<TimelineEffect | null>
+  moveEffect(id: number, el: string, layer: number, startMs: number, endMs: number): Promise<boolean>
+  /** New effect on (el, layer) at startMs with the same length, settings and palette as effect `id`; null on overlap/unknown/render running. */
+  copyEffect(id: number, el: string, layer: number, startMs: number): Promise<TimelineEffect | null>
+  /** Sets the effect's fade-in/out (linear ramps). Clamped: each >= 0, snapped to the frame interval, in + out <= length. Returns the stored values, or null (locked/unknown/render running). */
+  setEffectFades(id: number, fadeInMs: number, fadeOutMs: number): Promise<{ fadeInMs: number; fadeOutMs: number } | null>
+  deleteEffect(id: number): Promise<boolean>
+  isDirty(): Promise<boolean>
+  saveSequence(): Promise<boolean>
+  /** Human-readable reason for the most recent failed saveSequence() ('' if none). */
+  lastSaveError(): Promise<string>
+  getLayout(): Promise<LayoutPrefs>
+  /** patch.panels is merged key by key, so { panels: { colours: 'window' } } leaves the other panels alone */
+  setLayout(patch: Partial<Omit<LayoutPrefs, 'panels'>> & { panels?: Partial<LayoutPrefs['panels']> }): Promise<LayoutPrefs>
+  onLayoutChanged(cb: (p: LayoutPrefs) => void): () => void
+  /** main window -> preview window; at most 60 per second */
+  sendPlayhead(timeMs: number, playing: boolean): void
+  sendPreviewName(name: string): void
+  /** preview window only */
+  onPlayhead(cb: (m: PlayheadMsg) => void): () => void
+  onPreviewName(cb: (name: string) => void): () => void
+  /** Opens panel.html?id=... in its own window (remembers size/position per id; focuses it if already open). For the four static panels it also records panels[id] = 'window'. */
+  openPanel(id: PanelId, title: string): Promise<void>
+  /** Closes that panel window without any event or preference change (the caller decides where the panel goes). */
+  closePanel(id: PanelId): Promise<void>
+  /** main window -> that panel window; the latest state per id is kept and replayed when the window finishes loading. At most 30 per second. */
+  sendPanelState(id: PanelId, state: unknown): void
+  /** panel window only */
+  onPanelState(cb: (state: unknown) => void): () => void
+  /** panel window only: pull the latest state (use this on mount in addition to onPanelState) */
+  getPanelState(): Promise<{ id: PanelId; state: unknown }>
+  /** main window: the user closed a panel window with its X. For static panels panels[id] has already been set back to 'docked'. */
+  onPanelClosed(cb: (id: PanelId) => void): () => void
+  /** panel window -> main window (fade change, close request, ...) */
+  panelAction(id: PanelId, action: unknown): void
+  onPanelAction(cb: (id: PanelId, action: unknown) => void): () => void
+  getPreviewInfo(): Promise<{ info: SequenceInfo | null; name: string }>
+  setDirty(dirty: boolean): void
+  onCloseRequest(cb: () => void): () => void
+  closeDecision(action: 'save' | 'discard' | 'cancel'): Promise<{ closed: boolean; error?: string }>
   getFrames(start: number, count: number): Promise<Uint8Array>
   onRenderState(cb: (s: RenderState) => void): () => void
   audioUrl: string

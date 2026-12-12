@@ -11,7 +11,9 @@
     "build": "npm run build:electron && npm run build:renderer",
     "start": "node scripts/start.mjs",
     "dev": "node scripts/dev.mjs",
-    "verify": "node scripts/verify.mjs"
+    "verify": "npm run build && node scripts/verify.mjs",
+    "verify:ui": "npm run build && node scripts/verify-layout.mjs && node scripts/verify-timeline.mjs && node scripts/verify-blocks.mjs",
+    "test:unit": "node --test src/layout/balanceRows.test.ts"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
@@ -25,5 +27,8 @@
     "react-dom": "^19.3.1",
     "typescript": "^7.0.2",
     "vite": "^8.4.2"
+  },
+  "dependencies": {
+    "@fontsource/geist": "^5.3.1"
   }
 }
