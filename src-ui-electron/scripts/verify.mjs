@@ -4,7 +4,7 @@ import { electronExe } from './electron-exe.mjs'
 import path from 'node:path'; import fs from 'node:fs'; import os from 'node:os'
 import { fileURLToPath } from 'node:url'
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const show = process.env.XL_SHOW ?? 'C:\\Users\\Mike\\AppData\\Local\\Temp\\claude\\s\\749834841345\\scratchpad\\show'
+const show = process.env.XL_SHOW ?? (() => { throw new Error('Set XL_SHOW to a COPY of a show folder (never the real one)') })()
 const seq = process.env.XL_SEQ ?? path.join(show, 'Baby Shark EDM 2025.xsq')
 const shots = path.join(root, 'screenshots'); fs.mkdirSync(shots, { recursive: true })
 const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'xl-ui-'))

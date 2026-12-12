@@ -12,8 +12,8 @@
 
 ## Global Constraints
 
-- Work only in `C:\Users\Mike\src\xLights` on branch `modern-ui`. Never push to `upstream`.
-- Test only on the copy in the scratchpad `show` folder. Never write under `C:\Users\Mike\Documents\xLights`.
+- Work only in the local clone on branch `modern-ui`. Never push to `upstream`.
+- Test only on the copy in a scratch show folder (`XL_SHOW`). Never write under the real show folder.
 - No network at runtime: fonts and icons are bundled files.
 - Accent `#3ecf8e`; background `#0a0a0a`; borders `#262626`; text `#ededed`; muted `#a1a1a1`; font Geist.
 - Effect settings are display-only this round (defaults applied).
