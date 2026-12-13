@@ -3,7 +3,7 @@
 # plus -DNODE_INC=<node headers include/node> -DNODE_LIB=<node.lib>.
 add_library(xlights_node SHARED
     addon.cpp
-    ${XL_REPO_ROOT}/tests/unit/support/GLFunctionPointers.cpp)
+    gl_functions.cpp)
 set_target_properties(xlights_node PROPERTIES PREFIX "" SUFFIX ".node")
 target_compile_definitions(xlights_node PRIVATE NAPI_VERSION=8 NODE_GYP_MODULE_NAME=xlights_node)
 target_include_directories(xlights_node PRIVATE ${NODE_INC})

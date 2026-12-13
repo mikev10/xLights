@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { UiIcon } from '../effects/icon'
 import type { LayoutPrefs } from './prefs'
+import { useHousePicture } from './housePicture'
 import { PANEL_TITLES, STATIC_PANELS } from '../shared/types'
 
 export type MenuPanelId = (typeof STATIC_PANELS)[number] | 'preview'
@@ -19,6 +20,7 @@ export function LayoutMenu({ prefs, onChange, previewState, onPanel, onShowAll }
 }) {
   const [open, setOpen] = useState(false)
   const box = useRef<HTMLDivElement>(null)
+  const [pic, setPic] = useHousePicture()
   useEffect(() => {
     if (!open) return
     const down = (e: PointerEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false) }
@@ -39,6 +41,9 @@ export function LayoutMenu({ prefs, onChange, previewState, onPanel, onShowAll }
                 <span className="dot" />{label}
               </button>))}
           </div>))}
+        <div className="mgroup" role="group" aria-label="House preview picture">
+          <button role="menuitemcheckbox" aria-checked={pic} data-layout="housePicture" className={'mcheck' + (pic ? ' on' : '')} onClick={() => setPic(!pic)}><span className="cbox" />Show house picture</button>
+        </div>
         <div className="mgroup" role="group" aria-label="Panels">
           <div className="mtitle">Panels</div>
           {([...STATIC_PANELS, 'preview'] as MenuPanelId[]).map(id => {

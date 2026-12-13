@@ -9,6 +9,19 @@ export interface PreviewNodes {
   models: string[]
   bounds: { minX: number; minY: number; maxX: number; maxY: number }
   placeholder: boolean
+  /** Preview these nodes belong to ('Default' or a layout group name). */
+  preview?: string
+  /** xl-media URL of the preview's layout background image; '' when none or the file is missing. Draw it under the nodes. */
+  backgroundUrl?: string
+  /** 0-100 as in the layout file (100 = unchanged). */
+  backgroundBrightness?: number
+  /** 0-100 opacity as in the layout file. */
+  backgroundAlpha?: number
+  /** true = stretch the image over the whole preview; false = draw at natural size. */
+  scaleBackgroundImage?: boolean
+  /** The layout's preview size in layout units: the image (and node coordinates) span 0..previewWidth x 0..previewHeight. */
+  previewWidth?: number
+  previewHeight?: number
 }
 /** Timeline background drawn from an effect's settings + palette (mirrors the core's DrawEffectBackground). Colours are #rrggbb.
  *  ramp: solid colour, height startPct..endPct of the row (On, Twinkle); shimmer = On's shimmer stripes.
@@ -58,6 +71,19 @@ export const DEFAULT_LAYOUT: LayoutPrefs = {
 /** Playhead message from the main window to the preview window. */
 export interface PlayheadMsg { timeMs: number; playing: boolean }
 
+/** One editable setting. slider: min/max are SHOWN values; `decimal` = stored as a decimal string of the shown value; `divisor` = stored as the raw integer (shown = raw / divisor). check: '0'/'1'. choice: one of `choices` (any text if freeText; `dynamic` = list depends on the model, unknown here). text: free text (numeric: true = number >= min). */
+export interface EffectControl {
+  key: string
+  label: string
+  kind: 'slider' | 'check' | 'choice' | 'text'
+  min?: number; max?: number; divisor?: number; decimal?: boolean; numeric?: boolean
+  default?: number | string
+  choices?: string[]; freeText?: boolean; dynamic?: string
+  valueCurveKey?: string
+  description?: string
+}
+export interface EffectValues { settings: Record<string, string>; palette: Record<string, string> }
+
 export interface XlApi {
   startupArgs(): Promise<{ show?: string; sequence?: string }>
   chooseShowFolder(): Promise<string | null>
@@ -74,6 +100,14 @@ export interface XlApi {
   copyEffect(id: number, el: string, layer: number, startMs: number): Promise<TimelineEffect | null>
   /** Sets the effect's fade-in/out (linear ramps). Clamped: each >= 0, snapped to the frame interval, in + out <= length. Returns the stored values, or null (locked/unknown/render running). */
   setEffectFades(id: number, fadeInMs: number, fadeOutMs: number): Promise<{ fadeInMs: number; fadeOutMs: number } | null>
+  /** Controls for an effect type (all 56 have some), or for the shared panels 'Blending' (layer/transition T_ keys), 'Buffer' (B_ keys), 'Color'. */
+  getEffectControls(effectName: string): Promise<EffectControl[]>
+  /** Raw stored values of one effect: settings keys (E_, B_, T_) and palette keys (C_BUTTON_PaletteN '#RRGGBB', C_CHECKBOX_PaletteN '1'). Absent key = default. null if unknown. */
+  getEffectValues(id: number): Promise<EffectValues | null>
+  /** Sets one setting. Validated against the controls (unknown key / out of range / not a listed choice / bad number -> false, nothing changes). Also false if locked, unknown id or render running. */
+  setEffectSetting(id: number, key: string, value: string): Promise<boolean>
+  /** slot 1-8. color '#RRGGBB'; enabled ticks the slot (enabling a slot with no colour gives it a default colour). false on bad slot/colour/locked/unknown. */
+  setEffectPalette(id: number, slot: number, p: { color?: string; enabled?: boolean }): Promise<boolean>
   deleteEffect(id: number): Promise<boolean>
   isDirty(): Promise<boolean>
   saveSequence(): Promise<boolean>

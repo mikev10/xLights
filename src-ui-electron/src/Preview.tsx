@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import type { PreviewNodes } from './shared/types'
 import type { Player } from './playback'
+import { useHousePicture } from './layout/housePicture'
 
 const VS = `#version 300 es
 in vec2 aPos; in vec4 aCol;
@@ -27,10 +28,13 @@ function compile(gl: WebGL2RenderingContext, type: number, src: string) {
 export function Preview({ player, nodes }: { player: Player; nodes: PreviewNodes }) {
   const wrap = useRef<HTMLDivElement>(null)
   const canvas = useRef<HTMLCanvasElement>(null)
+  const bg = useRef<HTMLImageElement>(null)
+  const [showPic] = useHousePicture()
+  const picUrl = showPic && nodes.backgroundUrl ? nodes.backgroundUrl : ''
 
   useEffect(() => {
     const cv = canvas.current!, host = wrap.current!
-    const gl = cv.getContext('webgl2', { antialias: false, alpha: false, preserveDrawingBuffer: true })
+    const gl = cv.getContext('webgl2', { antialias: false, alpha: true, premultipliedAlpha: true, preserveDrawingBuffer: true })
     if (!gl) { host.textContent = 'WebGL2 unavailable'; return }
     const prog = gl.createProgram()!
     gl.attachShader(prog, compile(gl, gl.VERTEX_SHADER, VS)); gl.attachShader(prog, compile(gl, gl.FRAGMENT_SHADER, FS))
@@ -47,10 +51,16 @@ export function Preview({ player, nodes }: { player: Player; nodes: PreviewNodes
     const aCol = gl.getAttribLocation(prog, 'aCol'); gl.enableVertexAttribArray(aCol); gl.vertexAttribPointer(aCol, 4, gl.UNSIGNED_BYTE, true, 0, 0)
     const uView = gl.getUniformLocation(prog, 'uView'), uSize = gl.getUniformLocation(prog, 'uSize')
     gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE)
-    gl.clearColor(0.039, 0.039, 0.039, 1)
+    gl.clearColor(0, 0, 0, 0) // transparent: the house picture (if any) shows through; the panel background is the same dark grey
 
-    const { minX, minY, maxX, maxY } = nodes.bounds
-    const bw = Math.max(1e-6, maxX - minX), bh = Math.max(1e-6, maxY - minY)
+    const img = bg.current
+    const pw = nodes.previewWidth ?? 0, ph = nodes.previewHeight ?? 0
+    // with a picture the view fits the picture and the nodes together; the picture spans 0..previewWidth x 0..previewHeight (y up) like the nodes
+    const pic = () => !!picUrl && !!img && !!img.naturalWidth && pw > 0 && ph > 0
+    const ext = () => {
+      const b = nodes.bounds
+      return pic() ? { minX: Math.min(b.minX, 0), minY: Math.min(b.minY, 0), maxX: Math.max(b.maxX, pw), maxY: Math.max(b.maxY, ph) } : b
+    }
     const PAD = 28
     let w = 1, h = 1, dirty = true, lastFrame = -2, lastLoaded = -1
 
@@ -60,16 +70,28 @@ export function Preview({ player, nodes }: { player: Player; nodes: PreviewNodes
       w = Math.max(1, Math.round(cw * dpr)); h = Math.max(1, Math.round(ch * dpr))
       cv.width = w; cv.height = h
       gl.viewport(0, 0, w, h)
+      const { minX, minY, maxX, maxY } = ext()
+      const bw = Math.max(1e-6, maxX - minX), bh = Math.max(1e-6, maxY - minY)
       const aw = Math.max(1, w - 2 * PAD * dpr), ah = Math.max(1, h - 2 * PAD * dpr)
       const s = Math.min(aw / bw, ah / bh) // pixels per world unit
       const sx = (2 * s) / w, sy = (2 * s) / h
       const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2
       gl.uniform4f(uView, sx, sy, -cx * sx, -cy * sy)
+      if (img) {
+        if (pic()) {
+          const iw = nodes.scaleBackgroundImage === false ? img.naturalWidth : pw, ih = nodes.scaleBackgroundImage === false ? img.naturalHeight : ph
+          img.style.display = 'block'
+          img.style.left = ((0 - cx) * s + w / 2) / dpr + 'px'; img.style.top = (h / 2 - (ih - cy) * s) / dpr + 'px'
+          img.style.width = (iw * s) / dpr + 'px'; img.style.height = (ih * s) / dpr + 'px'
+          img.style.opacity = String((nodes.backgroundAlpha ?? 100) / 100); img.style.filter = `brightness(${(nodes.backgroundBrightness ?? 100) / 100})`
+        } else img.style.display = 'none'
+      }
       const spacing = Math.sqrt((bw * bh) / Math.max(1, nodes.count)) * s
       gl.uniform1f(uSize, Math.min(7 * dpr, Math.max(2 * dpr, spacing * 0.85)))
       dirty = true
     }
     const ro = new ResizeObserver(layout); ro.observe(host); layout()
+    const onImg = () => layout(); img?.addEventListener('load', onImg)
 
     const { count, channels: chan, channelsPerNode: cpn, rgbOffsets } = nodes
     const fill = (f: Uint8Array) => {
@@ -109,11 +131,12 @@ export function Preview({ player, nodes }: { player: Player; nodes: PreviewNodes
       let lit = 0; for (let i = 0; i < px.length; i += 4) if (px[i] > 60 || px[i + 1] > 60 || px[i + 2] > 60) lit++
       return { w, h, lit, frame: lastFrame }
     }, forceDraw: () => { dirty = true } }
-    return () => { cancelAnimationFrame(raf); ro.disconnect(); unsub(); gl.deleteBuffer(pb); gl.deleteBuffer(cb); gl.deleteVertexArray(vao); gl.deleteProgram(prog) }
-  }, [player, nodes])
+    return () => { cancelAnimationFrame(raf); img?.removeEventListener('load', onImg); ro.disconnect(); unsub(); gl.deleteBuffer(pb); gl.deleteBuffer(cb); gl.deleteVertexArray(vao); gl.deleteProgram(prog) }
+  }, [player, nodes, picUrl])
 
   return (
     <div className="preview" ref={wrap}>
+      {picUrl && <img ref={bg} className="pvbg" src={picUrl} alt="" draggable={false} data-testid="house-picture" />}
       <canvas ref={canvas} />
       {nodes.placeholder && <div className="badge">Placeholder layout - model geometry not available from addon</div>}
     </div>

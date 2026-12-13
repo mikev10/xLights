@@ -36,7 +36,7 @@ export function App() {
   const [names, setNames] = useState<string[]>([])
   const [paletteSel, setPaletteSel] = useState<string | null>(null)
   const [tlH, setTlH] = useState(340)
-  const [bandH, setBandH] = useState<number | null>(null)
+  const [bandH, setBandH] = useState<number | null>(() => { const v = Number(localStorage.getItem('xl.bandH')); return v >= 110 && v <= 420 ? v : null })
   const [refreshing, setRefreshing] = useState(false)
   const [closeAsk, setCloseAsk] = useState(false)
   const [toast, setToast] = useState('')
@@ -106,7 +106,7 @@ export function App() {
       await p.loadFrames(window.xl.getFrames, setProgress)
       const editable = r.capabilities.edit !== 'none' && !!r.elements
       const m = new EditModel(r.elements ?? [], editable, r.info.frameMs, r.info.durationMs, () => { void reRender() })
-      modelRef.current = m
+      modelRef.current = m; m.real = r.capabilities.edit === 'real'
       m.onMessage = say
       const wv = new Waveform(() => {}); void wv.load(r.hasAudio ? window.xl.audioUrl : null)
       setWave(wv); setTlUi(new TimelineUi(f.path))
@@ -150,7 +150,10 @@ export function App() {
   }
   useEffect(() => window.xl.onPanelClosed(id => { if (id.startsWith('effect:')) unpin(Number(id.slice(7))) }), [])
   useEffect(() => window.xl.onPanelAction((id, a) => {
-    if ((a as { type?: string } | null)?.type !== 'dock') return
+    const act = a as { type?: string; uid?: number; key?: string; value?: string; def?: string; slot?: number; p?: { color?: string; enabled?: boolean } } | null
+    if (act?.type === 'set' && model && act.uid !== undefined) { model.setSetting(act.uid, act.key!, act.value!, act.def); return }
+    if (act?.type === 'palette' && model && act.uid !== undefined) { model.setPalette(act.uid, act.slot!, act.p!); return }
+    if (act?.type !== 'dock') return
     if (id.startsWith('effect:')) { unpin(Number(id.slice(7))); void window.xl.closePanel(id) } else setPanel(id as StaticPanelId, 'docked')
   }))
   // keep every open panel window in step with the model (plain snapshots, only sent when they change)
@@ -163,7 +166,7 @@ export function App() {
     for (const uid of pinned) {
       const f = model.get(uid)
       if (!f) { unpin(uid); void window.xl.closePanel(('effect:' + uid) as PanelId); continue }
-      sendIf(('effect:' + uid) as PanelId, { title: onModel(model, f), fx: lite(f), aboutName: f.name, editable: false, pinned: true })
+      sendIf(('effect:' + uid) as PanelId, { title: onModel(model, f), fx: lite(f), aboutName: f.name, editable: false, pinned: true, values: model.valuesOf(uid), locked: f.locked, real: model.real })
     }
   })
   // keep a separate preview window in step with playback and the chosen preview
@@ -191,6 +194,7 @@ export function App() {
       const t = e.target as HTMLElement
       const typing = t instanceof HTMLInputElement && t.type !== 'range' || t instanceof HTMLSelectElement || t instanceof HTMLTextAreaElement
       const m = modelRef.current, mod = e.ctrlKey || e.metaKey
+      if (mod && !e.shiftKey && e.key.toLowerCase() === 's' && m) { e.preventDefault(); void doSave(); return } // Save works wherever the cursor is, also in a text box
       if (typing) return
       if (e.code === 'Space' && playerRef.current && !(t instanceof HTMLInputElement)) { e.preventDefault(); playerRef.current.toggle(); return }
       if (!m) return
@@ -231,7 +235,11 @@ export function App() {
     const move = (ev: PointerEvent) => bandNow !== undefined
       ? setBandH(Math.max(110, Math.min(420, b0 + (ev.clientY - p0))))
       : setTlH(Math.max(100, Math.min(window.innerHeight - 480, v0 + (p0 - ev.clientY))))
-    const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up) }
+    const up = () => {
+      window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up)
+      const b = document.querySelector('.lower.compact .band')?.getBoundingClientRect().height
+      if (bandNow !== undefined && b) localStorage.setItem('xl.bandH', String(Math.round(b))) // the chosen height survives a restart
+    }
     window.addEventListener('pointermove', move); window.addEventListener('pointerup', up)
   }
   const doSave = async () => {
@@ -316,7 +324,7 @@ export function App() {
           <option value="" disabled>Sequence…</option>
           {show.sequences.map(s => <option key={s.path} value={s.path}>{s.name}</option>)}
         </select>}
-        {ready && model.editable && <button className="btn primary" disabled={!dirty} onClick={() => void doSave()}><UiIcon name="Save" size={16} /> Save</button>}
+        {ready && model.editable && <button className="btn primary" disabled={!dirty || !!model.saving} onClick={() => void doSave()}><UiIcon name="Save" size={16} /> {model.saving ? 'Saving…' : 'Save'}</button>}
       </header>
 
       {ready ? (layout.effects === 'panel'

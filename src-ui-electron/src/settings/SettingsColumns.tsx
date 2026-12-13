@@ -1,47 +1,72 @@
 import { EditModel, type Fx } from '../editing'
+import type { EffectControl, EffectValues } from '../shared/types'
+import { ControlList, More, PaletteRow, useControls, type EditCtx } from './controls'
 import { helpFor } from '../help'
 import { EffectPic, UiIcon } from '../effects/icon'
 import { HelpButton } from '../HelpButton'
-import { controlsFor, DEFAULT_PALETTE, type Control } from './defaults'
+import { controlsFor, DEFAULT_PALETTE } from './defaults'
 import { fmtMs } from '../Timeline'
 import { PANEL_TITLES, STATIC_PANELS, type LayoutPrefs, type PanelId, type StaticPanelId } from '../shared/types'
 
 /** What a panel needs to draw itself. Plain data, so it can be sent to a panel window. */
-export interface FxLite { name: string; layer: number; startMs: number; endMs: number; fadeInMs: number; fadeOutMs: number }
-export interface PanelSnap { title: string; fx: FxLite | null; aboutName: string | null; editable: boolean; pinned?: boolean }
-export const lite = (f: Fx): FxLite => ({ name: f.name, layer: f.layer, startMs: f.startMs, endMs: f.endMs, fadeInMs: f.fadeInMs, fadeOutMs: f.fadeOutMs })
+export interface FxLite { uid: number; name: string; layer: number; startMs: number; endMs: number; fadeInMs: number; fadeOutMs: number }
+export interface PanelSnap { title: string; fx: FxLite | null; aboutName: string | null; editable: boolean; pinned?: boolean; values: EffectValues | null; locked: boolean; real: boolean }
+export const lite = (f: Fx): FxLite => ({ uid: f.uid, name: f.name, layer: f.layer, startMs: f.startMs, endMs: f.endMs, fadeInMs: f.fadeInMs, fadeOutMs: f.fadeOutMs })
 
-function Controls({ list, max }: { list: Control[]; max?: number }) {
-  const items = max ? list.slice(0, max) : list
-  if (!items.length) return <p className="dim pad">This effect has no settings.</p>
-  return <div className="controls">{items.map(c => (
-    <label key={c.label} className="ctl">
-      <span>{c.label}</span>
+const legacy = (name: string) => (
+  <div className="controls">{controlsFor(name).map(c => (
+    <label key={c.label} className="ctl"><span>{c.label}</span>
       {c.kind === 'slider' && <><input type="range" disabled min={c.min} max={c.max} value={c.value} readOnly /><em>{c.value}{c.unit ?? ''}</em></>}
       {c.kind === 'select' && <select disabled value={c.value}><option>{c.value}</option></select>}
       {c.kind === 'check' && <input type="checkbox" disabled checked={c.value} readOnly />}
-    </label>))}</div>
-}
-function Swatches({ small }: { small?: boolean }) {
-  return <div className={'swatches' + (small ? ' small' : '')}>{DEFAULT_PALETTE.map((c, i) => <span key={c} className={i < 2 ? 'on' : ''} style={{ background: c }} title={c} />)}</div>
-}
-const note = <p className="defaults-note">Showing starting values. Editing settings arrives later.</p>
+    </label>))}</div>)
+const readOnly = <p className="dim pad">Settings can't be edited in this mode.</p>
 
-function Settings({ fx }: { fx: FxLite | null }) {
-  return fx ? <><Controls list={controlsFor(fx.name)} />{note}</> : <><p className="dim pad">Select an effect on the timeline to see its settings.</p>{note}</>
+/** Edit context for a panel, or null when the effect's values are not loaded yet. */
+function guard(snap: PanelSnap, ctx: EditCtx | null): EditCtx | null { return snap.real && ctx && snap.values ? { ...ctx, values: snap.values, locked: snap.locked } : null }
+
+function Settings({ snap, ctx }: { snap: PanelSnap; ctx: EditCtx | null }) {
+  const fx = snap.fx
+  const controls = useControls(fx?.name ?? null)
+  if (!fx) return <p className="dim pad">Select an effect on the timeline to see its settings.</p>
+  if (controls === null) return <p className="dim pad">Loading&hellip;</p>
+  if (!controls.length) return snap.real ? <p className="dim pad">No settings for this effect yet.</p> : legacy(fx.name)
+  return <ControlList list={controls} values={snap.values} ctx={guard(snap, ctx)} />
 }
-function Colours({ fx }: { fx: FxLite | null }) {
-  return fx ? <div className="pad"><Swatches /><div className="controls"><label className="ctl"><span>Brightness</span><input type="range" disabled value={100} readOnly /><em>100%</em></label>
-    <label className="ctl"><span>Sparkles</span><input type="range" disabled value={0} readOnly /><em>0</em></label></div></div> : <p className="dim pad">No effect selected.</p>
+function Colours({ snap, ctx }: { snap: PanelSnap; ctx: EditCtx | null }) {
+  const color = useControls(snap.fx ? 'Color' : null)
+  if (!snap.fx) return <p className="dim pad">No effect selected.</p>
+  const g = guard(snap, ctx)
+  if (!snap.real) return <div className="pad"><div className="swatches">{DEFAULT_PALETTE.map((c, i) => <span key={c} className={i < 2 ? 'on' : ''} style={{ background: c }} title={c} />)}</div><div className="controls"><label className="ctl"><span>Brightness</span><input type="range" disabled value={100} readOnly /><em>100%</em></label><label className="ctl"><span>Sparkles</span><input type="range" disabled value={0} readOnly /><em>0</em></label></div></div>
+  return <><PaletteRow values={snap.values} ctx={g} />{color && color.length > 0 && <ControlList list={color.filter(c => !/Palette\d/.test(c.key))} values={snap.values} ctx={g} />}</>
 }
-function Layer({ fx }: { fx: FxLite | null }) {
+function Layer({ snap, ctx }: { snap: PanelSnap; ctx: EditCtx | null }) {
+  const fx = snap.fx
+  const blend = useControls(fx ? 'Blending' : null)
   if (!fx) return <p className="dim pad">No effect selected.</p>
-  return <div className="controls">
-    <label className="ctl"><span>Blending</span><select disabled value="Normal"><option>Normal</option></select></label>
-    <label className="ctl"><span>Layer</span><em>{fx.layer + 1}</em></label>
-    <label className="ctl"><span>Fade in</span><em data-testid="fade-in">{(fx.fadeInMs / 1000).toFixed(2)} s</em></label><label className="ctl"><span>Fade out</span><em data-testid="fade-out">{(fx.fadeOutMs / 1000).toFixed(2)} s</em></label>
-    <label className="ctl"><span>Starts</span><em>{fmtMs(fx.startMs)}</em></label><label className="ctl"><span>Ends</span><em>{fmtMs(fx.endMs)}</em></label>
-    <label className="ctl"><span>Length</span><em>{((fx.endMs - fx.startMs) / 1000).toFixed(2)} s</em></label></div>
+  const all = (blend ?? []).filter(x => !/Fadein|Fadeout/i.test(x.key))
+  const by = (k: string) => all.find(x => x.key === k)
+  const g = guard(snap, ctx)
+  const MORE = /SuppressEffectUntil|FreezeEffectAtFrame|LayerMorph|EffectLayerMix|Canvas|LayersSelected/
+  const first = [by('T_CHOICE_LayerMethod')].filter((x): x is EffectControl => !!x)
+  const types = [by('T_CHOICE_In_Transition_Type'), by('T_CHOICE_Out_Transition_Type')].filter((x): x is EffectControl => !!x)
+  const rest = all.filter(x => !first.includes(x) && !types.includes(x) && !MORE.test(x.key))
+  const more = all.filter(x => MORE.test(x.key))
+  const real = snap.real && all.length > 0
+  return <>
+    {real ? <ControlList list={first} values={snap.values} ctx={g} />
+      : <div className="controls"><label className="ctl"><span>Blending</span><select disabled value="Normal"><option>Normal</option></select></label></div>}
+    <div className="controls">
+      <label className="ctl"><span>Fade in</span><em data-testid="fade-in">{(fx.fadeInMs / 1000).toFixed(2)} s</em></label><label className="ctl"><span>Fade out</span><em data-testid="fade-out">{(fx.fadeOutMs / 1000).toFixed(2)} s</em></label>
+    </div>
+    {real && <ControlList list={types} values={snap.values} ctx={g} />}
+    {real && <ControlList list={rest} values={snap.values} ctx={g} />}
+    <div className="controls">
+      <label className="ctl"><span>Layer</span><em>{fx.layer + 1}</em></label>
+      <label className="ctl"><span>Starts</span><em>{fmtMs(fx.startMs)}</em></label><label className="ctl"><span>Ends</span><em>{fmtMs(fx.endMs)}</em></label>
+      <label className="ctl"><span>Length</span><em>{((fx.endMs - fx.startMs) / 1000).toFixed(2)} s</em></label></div>
+    {real && <More list={more} values={snap.values} ctx={g} />}
+  </>
 }
 function About({ name, editable }: { name: string | null; editable: boolean }) {
   if (!name) return <p className="dim pad">Pick an effect above, or select one on the timeline, to read about it.</p>
@@ -49,18 +74,32 @@ function About({ name, editable }: { name: string | null; editable: boolean }) {
   return <div className="about"><EffectPic name={name} size={64} /><div><h3>{name}</h3><p>{h.what}</p><p className="dim">{h.when}</p><p className="dim">Tip: {h.tip}</p>
     {editable && <p className="hint2">To add it: drag it onto a row in the timeline, or click it and drag across an empty stretch of a row.</p>}</div></div>
 }
-function PerEffect({ fx }: { fx: FxLite }) {
-  return <><Controls list={controlsFor(fx.name)} max={8} /><div className="pad"><Swatches small /><p className="dim">{fmtMs(fx.startMs)} - {fmtMs(fx.endMs)}</p></div></>
+function PerEffect({ snap, ctx }: { snap: PanelSnap; ctx: EditCtx | null }) {
+  const fx = snap.fx
+  const controls = useControls(fx?.name ?? null)
+  if (!fx) return <p className="dim pad">This effect is gone.</p>
+  const g = guard(snap, ctx)
+  return <>
+    {controls && controls.length > 0 && snap.real ? <ControlList list={controls} values={snap.values} ctx={g} max={6} /> : controls && !controls.length && snap.real ? <p className="dim pad">No settings for this effect yet.</p> : legacy(fx.name)}
+    {snap.real && <PaletteRow values={snap.values} ctx={g} small />}
+    <div className="pad"><p className="dim">{fmtMs(fx.startMs)} - {fmtMs(fx.endMs)}</p></div>
+  </>
 }
 
-/** Body of a panel, shared by the docked column and the panel window. */
-export function PanelBody({ id, snap }: { id: PanelId; snap: PanelSnap }) {
-  if (id === 'settings') return <Settings fx={snap.fx} />
-  if (id === 'colours') return <Colours fx={snap.fx} />
-  if (id === 'layer') return <Layer fx={snap.fx} />
+/** Body of a panel, shared by the docked column and the panel window. ctx performs the edits (null = read only). */
+export function PanelBody({ id, snap, ctx }: { id: PanelId; snap: PanelSnap; ctx: EditCtx | null }) {
+  if (id === 'settings') return <Settings snap={snap} ctx={ctx} />
+  if (id === 'colours') return <Colours snap={snap} ctx={ctx} />
+  if (id === 'layer') return <Layer snap={snap} ctx={ctx} />
   if (id === 'about') return <About name={snap.aboutName} editable={snap.editable} />
-  return snap.fx ? <PerEffect fx={snap.fx} /> : <p className="dim pad">This effect is gone.</p>
+  return <PerEffect snap={snap} ctx={ctx} />
 }
+
+/** Edit context that writes straight into the edit model (main window). */
+export const modelCtx = (model: EditModel, uid: number): EditCtx => ({
+  values: model.valuesOf(uid), locked: !!model.get(uid)?.locked,
+  set: (k, v, d) => model.setSetting(uid, k, v, d), palette: (slot, p) => model.setPalette(uid, slot, p),
+})
 
 export interface PanelOps { pop(id: PanelId, title: string): void; close(id: StaticPanelId): void }
 const XIcon = () => <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden><path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
@@ -79,7 +118,8 @@ function dockedSel(model: EditModel, pinned: Set<number>) {
 }
 export const onModel = (m: EditModel, f: Fx) => `${f.name} on ${m.rows[f.row]?.name ?? ''}`
 export function snapFor(model: EditModel, paletteSel: string | null, selFx: Fx | null): PanelSnap {
-  return { title: selFx ? onModel(model, selFx) : 'No effect selected', fx: selFx ? lite(selFx) : null, aboutName: selFx?.name ?? paletteSel, editable: model.editable }
+  return { title: selFx ? onModel(model, selFx) : 'No effect selected', fx: selFx ? lite(selFx) : null, aboutName: selFx?.name ?? paletteSel, editable: model.editable,
+    values: selFx ? model.valuesOf(selFx.uid) : null, locked: !!selFx?.locked, real: model.real }
 }
 export function dockedStatics(panels: LayoutPrefs['panels'], variant: 'four' | 'three' | 'stack'): StaticPanelId[] {
   return STATIC_PANELS.filter(id => panels[id] === 'docked' && !(variant === 'three' && id === 'about'))
@@ -98,6 +138,7 @@ export function SettingsColumns({ model, paletteSel, variant, panels, pinned, op
   const sel = dockedSel(model, pinned)
   const fx = sel[0] ?? (model.selected.size ? model.get([...model.selected][0]) ?? null : null)
   const snap = snapFor(model, paletteSel, fx)
+  const ctx = fx ? modelCtx(model, fx.uid) : null
   if (sel.length >= 2) {
     const shown = sel.slice(0, 4), more = sel.length - shown.length
     return (
@@ -106,7 +147,7 @@ export function SettingsColumns({ model, paletteSel, variant, panels, pinned, op
           <section key={f.uid} className="col" data-effect-col={f.uid}>
             <div className="colhead"><EffectPic name={f.name} size={22} /><span className="trunc">{onModel(model, f)}</span><span className="grow" />
               <PanelButtons id={`effect:${f.uid}`} title={onModel(model, f)} ops={ops} onClose={() => model.select(f.uid, 'toggle')} /></div>
-            <div className="colbody"><Controls list={controlsFor(f.name)} max={4} /><div className="pad"><Swatches small /><p className="dim">{fmtMs(f.startMs)} - {fmtMs(f.endMs)}</p></div></div>
+            <div className="colbody"><PanelBody id={`effect:${f.uid}`} snap={snapFor(model, null, f)} ctx={modelCtx(model, f.uid)} /></div>
           </section>))}
         {more > 0 && <section className="col more"><div className="colbody center">+{more} more selected</div></section>}
       </div>)
@@ -116,10 +157,10 @@ export function SettingsColumns({ model, paletteSel, variant, panels, pinned, op
   const titleOf = (id: StaticPanelId) => (id === 'settings' ? snap.title : PANEL_TITLES[id])
   if (variant === 'stack') return (
     <div className="stack">
-      {ids.map(id => <section key={id} data-panel-col={id}><Head id={id} title={titleOf(id)} ops={ops} /><PanelBody id={id} snap={snap} /></section>)}
+      {ids.map(id => <section key={id} data-panel-col={id}><Head id={id} title={titleOf(id)} ops={ops} /><PanelBody id={id} snap={snap} ctx={ctx} /></section>)}
     </div>)
   return (
     <div className={'cols ' + variant} data-cols={ids.length}>
-      {ids.map(id => <section key={id} className="col" data-panel-col={id}><Head id={id} title={titleOf(id)} ops={ops} /><div className="colbody"><PanelBody id={id} snap={snap} /></div></section>)}
+      {ids.map(id => <section key={id} className="col" data-panel-col={id}><Head id={id} title={titleOf(id)} ops={ops} /><div className="colbody"><PanelBody id={id} snap={snap} ctx={ctx} /></div></section>)}
     </div>)
 }

@@ -1,7 +1,7 @@
 // The ONLY module that touches the native addon. Main process only.
 import path from 'node:path'
 import fs from 'node:fs'
-import type { SequenceInfo, PreviewNodes, TimelineElement, TimelineEffect, Capabilities } from '../src/shared/types'
+import type { SequenceInfo, PreviewNodes, TimelineElement, TimelineEffect, Capabilities, EffectControl, EffectValues } from '../src/shared/types'
 
 /** Shape expected from the addon. Optional members are the "target contract"; absent in older snapshots. */
 interface Addon {
@@ -24,6 +24,10 @@ interface Addon {
   deleteEffect?(id: number): boolean
   setEffectFades?(id: number, fadeInMs: number, fadeOutMs: number): { fadeInMs: number; fadeOutMs: number } | null
   copyEffect?(id: number, el: string, layer: number, startMs: number): TimelineEffect | null
+  getEffectControls?(name: string): EffectControl[]
+  getEffectValues?(id: number): EffectValues | null
+  setEffectSetting?(id: number, key: string, value: string): boolean
+  setEffectPalette?(id: number, slot: number, p: { color?: string; enabled?: boolean }): boolean
   isDirty?(): boolean
   saveSequence?(): boolean
   close(): void
@@ -241,6 +245,11 @@ export function setEffectFades(id: number, fadeInMs: number, fadeOutMs: number):
   for (const r of mockEls) for (const l of r.layers) { const fx = l.find(f => f.id === id); if (fx) { mockClampFades(fx, fadeInMs, fadeOutMs); mockDirty = true; return { fadeInMs: fx.fadeInMs!, fadeOutMs: fx.fadeOutMs! } } }
   return null
 }
+// Settings editing: real addon only (the mock has no effect metadata).
+export function getEffectControls(name: string): EffectControl[] { return editMode() === 'real' && A().getEffectControls ? A().getEffectControls!(name) : [] }
+export function getEffectValues(id: number): EffectValues | null { return editMode() === 'real' && A().getEffectValues ? A().getEffectValues!(id) : null }
+export function setEffectSetting(id: number, key: string, value: string): boolean { return editMode() === 'real' && A().setEffectSetting ? A().setEffectSetting!(id, key, String(value)) : false }
+export function setEffectPalette(id: number, slot: number, p: { color?: string; enabled?: boolean }): boolean { return editMode() === 'real' && A().setEffectPalette ? A().setEffectPalette!(id, slot, p) : false }
 export function isDirty(): boolean {
   if (editMode() === 'real') return A().isDirty ? A().isDirty!() : false
   return mockDirty

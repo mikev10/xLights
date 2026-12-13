@@ -1,4 +1,5 @@
-import type { TimelineElement, TimelineEffect, EffectPreview } from './shared/types'
+import type { TimelineElement, TimelineEffect, EffectPreview, EffectValues } from './shared/types'
+import { DEFAULT_PALETTE } from './settings/defaults'
 
 export interface Fx {
   uid: number; id: number; name: string; startMs: number; endMs: number; row: number; layer: number
@@ -18,6 +19,8 @@ type Op =
   | { k: 'fade'; uid: number; inMs: number; outMs: number }
   | { k: 'del'; uid: number }
   | { k: 'move'; uid: number; row: number; layer: number; s: number; e: number }
+  | { k: 'set'; uid: number; key: string; val: string }
+  | { k: 'pal'; uid: number; slot: number; color?: string; enabled?: boolean }
 interface Entry { undo: Op[]; redo: Op[] }
 export interface MoveItem { uid: number; row: number; layer: number; s: number; e: number }
 
@@ -28,6 +31,9 @@ export class EditModel {
   version = 0
   selected = new Set<number>()
   dirty = false
+  /** True while a save is queued behind edits or a render, or running. */
+  saving = false
+  private savePromise: Promise<boolean> | null = null
   busy = 0                 // pending server ops
   lastError = ''
   editable: boolean
@@ -43,6 +49,10 @@ export class EditModel {
   private listeners = new Set<() => void>()
   private rerenderTimer: ReturnType<typeof setTimeout> | undefined
   edits = 0
+  /** true when the addon can read and write effect settings (real edit mode) */
+  real = false
+  private vals = new Map<number, EffectValues>()
+  private valLoads = new Set<number>()
   constructor(els: TimelineElement[], editable: boolean, private minLen: number, private durationMs: number,
               private onNeedRender: () => void) {
     this.editable = editable
@@ -53,7 +63,7 @@ export class EditModel {
   private emit() { this.version++; this.listeners.forEach(f => f()) }
 
   load(els: TimelineElement[]) {
-    this.byUid.clear(); this.selected.clear(); this.rows = []; let top = 0
+    this.byUid.clear(); this.vals.clear(); this.valLoads.clear(); this.selected.clear(); this.rows = []; let top = 0
     els.forEach((e, ri) => {
       const layers = (e.layers.length ? e.layers : [[]]).map((l, li) => l.map(f => {
         const fx: Fx = { uid: this.nextUid++, id: f.id, name: f.name, startMs: f.startMs, endMs: f.endMs, row: ri, layer: li, ...extras(f) }
@@ -141,6 +151,15 @@ export class EditModel {
         const r = await window.xl.setEffectFades(fx.id, fx.fadeInMs, fx.fadeOutMs)
         if (!r) throw new Error('fade refused'); fx.fadeInMs = r.fadeInMs; fx.fadeOutMs = r.fadeOutMs
       })
+    } else if (op.k === 'set') {
+      const fx = this.byUid.get(op.uid); if (!fx) return
+      const v = this.vals.get(op.uid); if (v) v.settings[op.key] = op.val
+      this.enqueue(async () => { if (fx.id >= 0 && !(await window.xl.setEffectSetting(fx.id, op.key, op.val))) throw new Error('setting refused') })
+    } else if (op.k === 'pal') {
+      const fx = this.byUid.get(op.uid); if (!fx) return
+      const v = this.vals.get(op.uid)
+      if (v) { if (op.color) v.palette['C_BUTTON_Palette' + op.slot] = op.color; if (op.enabled !== undefined) v.palette['C_CHECKBOX_Palette' + op.slot] = op.enabled ? '1' : '0' }
+      this.enqueue(async () => { if (fx.id >= 0 && !(await window.xl.setEffectPalette(fx.id, op.slot, { ...(op.color !== undefined ? { color: op.color } : {}), ...(op.enabled !== undefined ? { enabled: op.enabled } : {}) }))) throw new Error('colour refused') })
     } else if (op.k === 'del') {
       const fx = this.byUid.get(op.uid); if (!fx) return
       this.remove(fx); this.byUid.delete(fx.uid); this.selected.delete(fx.uid)
@@ -163,7 +182,7 @@ export class EditModel {
     return false
   }
   private enqueue(job: () => Promise<void>) {
-    this.busy++; this.edits++; this.dirty = true
+    this.busy++; this.edits++; this.dirty = true; this.emit()
     this.chain = this.chain.then(job).then(async () => { this.dirty = await window.xl.isDirty() || this.dirty }, async err => {
       // The addon refused an edit: resync from the addon's truth and drop undo history (it may no longer apply).
       this.lastError = String(err?.message ?? err)
@@ -178,6 +197,39 @@ export class EditModel {
   idle() { return this.chain.catch(() => {}) }
 
   private push(e: Entry) { this.undoStack.push(e); this.redoStack = []; this.emit() }
+
+  // ---- effect settings + palette (cached per effect, written through the same queue as other edits) ----
+  /** Cached values of an effect, or null while they load (they are fetched once the queue is idle; a change event follows). */
+  valuesOf(uid: number): EffectValues | null {
+    const hit = this.vals.get(uid); if (hit) return hit
+    const fx = this.byUid.get(uid)
+    if (fx && this.real && !this.valLoads.has(uid)) {
+      this.valLoads.add(uid)
+      void this.idle().then(async () => {
+        const cur = this.byUid.get(uid); if (!cur || this.vals.has(uid)) return
+        const v = cur.id >= 0 ? await window.xl.getEffectValues(cur.id).catch(() => null) : null
+        this.vals.set(uid, v ?? { settings: {}, palette: {} }); this.valLoads.delete(uid); this.emit()
+      })
+    }
+    return null
+  }
+  /** One undo step. def = the control's default as a stored string, used when the setting was never written. */
+  setSetting(uid: number, key: string, val: string, def?: string) {
+    const fx = this.byUid.get(uid); if (!fx || !this.real || this.refuseLocked([uid])) return
+    const old = this.vals.get(uid)?.settings[key] ?? this.vals.get(uid)?.palette[key] ?? def
+    if (old === val) return
+    this.apply({ k: 'set', uid, key, val })
+    this.push({ redo: [{ k: 'set', uid, key, val }], undo: old === undefined ? [] : [{ k: 'set', uid, key, val: old }] })
+  }
+  setPalette(uid: number, slot: number, p: { color?: string; enabled?: boolean }) {
+    const fx = this.byUid.get(uid); if (!fx || !this.real || this.refuseLocked([uid])) return
+    const v = this.vals.get(uid)
+    const oldColor = v?.palette['C_BUTTON_Palette' + slot] ?? DEFAULT_PALETTE[slot - 1]
+    const oldOn = (v?.palette['C_CHECKBOX_Palette' + slot] ?? '0') === '1'
+    if ((p.color === undefined || p.color === oldColor) && (p.enabled === undefined || p.enabled === oldOn)) return
+    this.apply({ k: 'pal', uid, slot, ...p })
+    this.push({ redo: [{ k: 'pal', uid, slot, ...p }], undo: [{ k: 'pal', uid, slot, color: oldColor, enabled: oldOn }] })
+  }
 
   // ---- user actions ----
   add(row: number, layer: number, name: string, s: number, e: number): Fx | null {
@@ -237,7 +289,22 @@ export class EditModel {
   undo() { const e = this.undoStack.pop(); if (!e) return; e.undo.forEach(o => this.apply(o)); this.redoStack.push(e); this.emit() }
   redo() { const e = this.redoStack.pop(); if (!e) return; e.redo.forEach(o => this.apply(o)); this.undoStack.push(e); this.emit() }
 
-  async save() { await this.idle(); const ok = await window.xl.saveSequence(); this.dirty = await window.xl.isDirty(); this.emit(); return ok }
+  /** Queued behind every pending edit and any running render (the main process holds the save until the render ends). One save at a time; a second request joins it. */
+  save(): Promise<boolean> {
+    if (this.savePromise) return this.savePromise
+    this.saving = true; this.emit()
+    const run = async () => {
+      let ok = false
+      try {
+        await this.idle()
+        ok = await window.xl.saveSequence()
+        // edits made while the save waited are not in the file: the sequence stays dirty and the user can save again
+        this.dirty = await window.xl.isDirty()
+      } finally { this.saving = false; this.savePromise = null; this.emit() }
+      return ok
+    }
+    return this.savePromise = run()
+  }
   /** Test/UI hook: something about an effect changed outside the edit ops (flags etc.). */
   touch() { this.emit() }
   async refreshDirty() { this.dirty = await window.xl.isDirty(); this.emit() }

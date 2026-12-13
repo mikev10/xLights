@@ -1,10 +1,11 @@
 // End-to-end check of the built app (npm run build first). Fails if any fallback path is active.
 import { _electron as electron } from 'playwright'
 import { electronExe } from './electron-exe.mjs'
+import { privateShow } from './private-show.mjs'
 import path from 'node:path'; import fs from 'node:fs'; import os from 'node:os'
 import { fileURLToPath } from 'node:url'
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const show = process.env.XL_SHOW ?? (() => { throw new Error('Set XL_SHOW to a COPY of a show folder (never the real one)') })()
+const show = privateShow(process.env.XL_SHOW)
 const seq = process.env.XL_SEQ ?? path.join(show, 'Baby Shark EDM 2025.xsq')
 const shots = path.join(root, 'screenshots'); fs.mkdirSync(shots, { recursive: true })
 const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'xl-ui-'))
@@ -333,6 +334,35 @@ console.log('G: panel windows')
   } catch (e) { console.error(e); fail.push('G2: ' + e) }
   const sdGb = await shutdown(Gb); check(sdGb.clean, `G shut down cleanly in ${sdGb.ms} ms`)
   try { fs.rmSync(udG, { recursive: true, force: true }) } catch {}
+}
+
+
+// ---- H: Shader effect renders through the app (GL context in the addon), then the app closes cleanly
+if (realEdit) {
+  console.log('H: shader effect')
+  const udH = fs.mkdtempSync(path.join(os.tmpdir(), 'xl-ui-H-'))
+  const fsFile = path.join(udH, 'magenta.fs')
+  fs.writeFileSync(fsFile, '/*{ "DESCRIPTION": "solid", "CATEGORIES": ["Test"], "INPUTS": [] }*/\nvoid main() { gl_FragColor = vec4(1.0, 0.0, 1.0, 1.0); }\n')
+  const H = await launch(['--show', show, '--sequence', seq], udH, {}, { keepLayout: true })
+  try {
+    const { page } = H
+    await ready(page)
+    const r = await page.evaluate(async fsf => {
+      const sum = async n => { const f = await window.xl.getFrames(n, 1); let s = 0; for (const v of f) s += v; return s }
+      const info = window.__xl.diag?.info ?? null
+      const fr = 240 // 12 s at 50 ms
+      const before = await sum(fr)
+      const fx = await window.xl.addEffect('Columns', 0, 'Shader', 10000, 14000)
+      const okSet = fx ? await window.xl.setEffectSetting(fx.id, 'E_0FILEPICKERCTRL_IFS', fsf) : false
+      await window.xl.render()
+      return { before, after: await sum(fr), added: !!fx, okSet }
+    }, fsFile)
+    console.log('  info  ', JSON.stringify(r))
+    check(r.added && r.okSet && r.after > r.before, 'Shader effect added through the app renders (frame sum grows)')
+    await page.evaluate(() => window.xl.closeDecision('discard')).catch(() => {})
+  } catch (e) { console.error(e); fail.push('H: ' + e) }
+  const sdH = await shutdown(H); check(sdH.clean, `H shut down cleanly in ${sdH.ms} ms after a shader render`)
+  try { fs.rmSync(udH, { recursive: true, force: true }) } catch {}
 }
 
 console.log('started PIDs', started.join(','))

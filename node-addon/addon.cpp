@@ -44,11 +44,18 @@ extern "C" const PfnDliHook __pfnDliNotifyHook2 = NodeHostHook;
 #include "render/SequenceFile.h"
 #include "render/CommandExecutor.h"
 #include "render/ValueCurve.h"
+#include "effects/RenderableEffect.h"
+#include "graphics/GLContextManager.h"
+#include "effects/EffectMetadataKeys.h"
+#include <nlohmann/json.hpp>
+#include <fstream>
+#include <map>
 #include "effects/EffectManager.h"
 
 namespace {
 
 std::unique_ptr<HeadlessRenderContext> g_ctx;
+static void JsonToNapi_anchor() {}
 
 struct PreviewInfo {
     std::string name, backgroundImage;
@@ -128,6 +135,23 @@ napi_value Bool(napi_env env, bool b) {
 napi_value LoadShow(napi_env env, napi_callback_info info) {
     EnsureLoggers();
     std::string dir = ArgString(env, info);
+    {   // effect metadata lives in <resources>/effectmetadata; XL_RESOURCES overrides, else look beside/above the addon
+        std::vector<std::filesystem::path> cands;
+        if (const char* e = getenv("XL_RESOURCES")) cands.emplace_back(e);
+        HMODULE self = nullptr;
+        if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)&JsonToNapi_anchor, &self)) {
+            char buf[MAX_PATH]; DWORD n = GetModuleFileNameA(self, buf, MAX_PATH);
+            if (n > 0 && n < MAX_PATH) {
+                std::filesystem::path p = std::filesystem::path(buf).parent_path();
+                for (int i = 0; i < 6 && !p.empty(); ++i, p = p.parent_path()) { cands.push_back(p / "resources"); }
+            }
+        }
+        std::error_code ec;
+        for (const auto& c : cands)
+            if (std::filesystem::is_directory(c / "effectmetadata", ec)) { { std::string r = std::filesystem::weakly_canonical(c, ec).string(); if (r.rfind("\\\\?\\", 0) == 0) r = r.substr(4); FileUtils::SetResourcesDir(r); }; break; }
+    }
+    // ShaderEffect has no CPU path: it needs the offscreen GL context manager (a hidden-window WGL context on its own worker thread).
+    if (!getenv("XL_NO_GL")) { GLContextManager::InitParams glp; GLContextManager::Instance().Initialize(glp); }
     g_ctx = std::make_unique<HeadlessRenderContext>();
     napi_value result;
     if (!g_ctx->LoadShowFolder(dir)) {
@@ -859,6 +883,284 @@ napi_value SetEffectFades(napi_env env, napi_callback_info info) {
     return o;
 }
 
+
+// ---------------- effect controls and setting edits ----------------
+using json = nlohmann::json;
+
+napi_value JsonToNapi(napi_env env, const json& j) {
+    napi_value v;
+    switch (j.type()) {
+    case json::value_t::object:
+        napi_create_object(env, &v);
+        for (auto it = j.begin(); it != j.end(); ++it) napi_set_named_property(env, v, it.key().c_str(), JsonToNapi(env, it.value()));
+        return v;
+    case json::value_t::array: {
+        napi_create_array(env, &v);
+        uint32_t i = 0;
+        for (const auto& e : j) napi_set_element(env, v, i++, JsonToNapi(env, e));
+        return v;
+    }
+    case json::value_t::string: return Str(env, j.get<std::string>());
+    case json::value_t::boolean: napi_get_boolean(env, j.get<bool>(), &v); return v;
+    case json::value_t::number_integer:
+    case json::value_t::number_unsigned:
+    case json::value_t::number_float: napi_create_double(env, j.get<double>(), &v); return v;
+    default: napi_get_null(env, &v); return v;
+    }
+}
+
+double JNum(const json& v, double def) {
+    if (v.is_number()) return v.get<double>();
+    if (v.is_boolean()) return v.get<bool>() ? 1 : 0;
+    if (v.is_string()) { char* e = nullptr; const std::string s = v.get<std::string>(); double d = strtod(s.c_str(), &e); if (e != s.c_str()) return d; }
+    return def;
+}
+
+std::vector<std::string> TimingTrackNames(bool lyricOnly) {
+    std::vector<std::string> out;
+    if (!g_ctx || !g_ctx->IsSequenceLoaded()) return out;
+    SequenceElements& se = g_ctx->GetSequenceElements();
+    for (size_t i = 0; i < se.GetElementCount(); ++i) {
+        Element* e = se.GetElement(i);
+        if (!e || e->GetType() != ElementType::ELEMENT_TYPE_TIMING) continue;
+        const int layers = (int)e->GetEffectLayerCount();
+        if (lyricOnly ? layers != 3 : layers > 1) continue;
+        out.push_back(e->GetName());
+    }
+    return out;
+}
+
+// One metadata property -> zero or more controls. Control shape:
+//   { key, label, kind: 'slider'|'check'|'choice'|'text', min?, max?, divisor?, decimal?, default, choices?, freeText?,
+//     dynamic?, valueCurveKey?, description?, group? }
+// Value rules (same as the core's describeEffect): a slider with `decimal` is stored as a decimal string of the shown value
+// (min/max are shown values); a slider with `divisor` is stored as the raw integer (shown value = raw / divisor);
+// a check is "0"/"1"; a choice is one of `choices` (any text when freeText); text is free text.
+void AddControl(std::vector<json>& out, const std::string& filePrefix, const json& prop, RenderableEffect* eff, const std::string& group) {
+    const std::string control = prop.value("controlType", std::string("slider"));
+    const std::string id = prop.value("id", std::string());
+    const int divisor = EffectMetadataKeys::Divisor(prop);
+    const std::string ctPrefix = EffectMetadataKeys::ControlTypePrefix(prop);
+    std::string label = prop.value("label", std::string());
+    if (label.empty()) label = prop.value("checkboxLabel", id);
+    auto finish = [&](json s) {
+        if (!group.empty()) s["group"] = group;
+        if (prop.contains("description") && prop["description"].is_string()) s["description"] = prop["description"];
+        out.push_back(std::move(s));
+    };
+    if (control == "point2d") {
+        for (const char* axis : { "X", "Y" }) {
+            const std::string a(axis);
+            json s = { { "key", filePrefix + "SLIDER_" + id + a }, { "label", label + " " + a }, { "kind", "slider" } };
+            const double mn = JNum(prop.value("min" + a, prop.value("min", json(0))), 0), mx = JNum(prop.value("max" + a, prop.value("max", json(100))), 100);
+            const double df = JNum(prop.value("default" + a, prop.value("default", json(0))), 0);
+            s["min"] = std::round(mn * divisor); s["max"] = std::round(mx * divisor); s["default"] = std::round(df * divisor);
+            if (divisor > 1) s["divisor"] = divisor;
+            if (prop.value("valueCurve", false)) s["valueCurveKey"] = EffectMetadataKeys::ValueCurveKey(filePrefix, id + a);
+            finish(s);
+        }
+        return;
+    }
+    json s = { { "key", EffectMetadataKeys::SettingKey(filePrefix, prop) }, { "label", label } };
+    const json def = prop.contains("default") ? prop["default"] : json();
+    if (control == "slider") {
+        s["kind"] = "slider";
+        const double mn = JNum(prop.value("min", json(0)), 0), mx = JNum(prop.value("max", json(100)), 100);
+        if (divisor > 1 && ctPrefix != "SLIDER") { s["min"] = mn / divisor; s["max"] = mx / divisor; s["default"] = JNum(def, 0); s["decimal"] = true; }
+        else if (divisor > 1) { s["min"] = mn; s["max"] = mx; s["default"] = std::round(JNum(def, 0) * divisor); s["divisor"] = divisor; }
+        else { s["min"] = mn; s["max"] = mx; s["default"] = JNum(def, 0); }
+        if (prop.value("valueCurve", false)) s["valueCurveKey"] = EffectMetadataKeys::ValueCurveKey(filePrefix, id);
+    } else if (control == "checkbox" || control == "togglebutton") {
+        s["kind"] = "check"; s["default"] = JNum(def, 0) != 0 ? 1 : 0;
+        if (def.is_string()) { const std::string d = def.get<std::string>(); s["default"] = (d == "1" || d == "true" || d == "True") ? 1 : 0; }
+    } else if (control == "spin") {
+        s["kind"] = "slider"; s["min"] = JNum(prop.value("min", json(0)), 0); s["max"] = JNum(prop.value("max", json(100)), 100); s["default"] = JNum(def, 0);
+    } else if (control == "choice" || control == "combobox") {
+        s["kind"] = "choice"; if (!def.is_null()) s["default"] = def;
+        if (control == "combobox") s["freeText"] = true;
+        json opts = prop.contains("options") && prop["options"].is_array() ? prop["options"] : json::array();
+        const std::string src = prop.value("dynamicOptions", prop.value("optionsSource", std::string()));
+        if (!src.empty()) {
+            std::optional<std::vector<std::string>> live;
+            if (src == "effect" && eff) live = eff->GetSettingOptions(id);
+            else if (src == "timingTracks") live = TimingTrackNames(false);
+            else if (src == "lyricTimingTracks") live = TimingTrackNames(true);
+            if (live && (!live->empty() || opts.empty())) opts = *live;
+            else if (!live) s["dynamic"] = src; // needs a model (faces, states, buffer styles...): choices unknown here
+        }
+        s["choices"] = opts;
+    } else { // text, filepicker, fontpicker, colourpicker, anything else: free text
+        s["kind"] = "text";
+        if (!def.is_null() && !(def.is_string() && def.get<std::string>().empty())) s["default"] = def;
+        if (prop.contains("options") && prop["options"].is_array()) s["choices"] = prop["options"];
+    }
+    finish(s);
+}
+
+// A compound ('custom') row lists the settings it saves in serializedSettings, already in key/label/control form.
+void AddCompound(std::vector<json>& out, const json& entry, const std::string& group) {
+    const std::string control = entry.value("control", std::string("text"));
+    const std::string type = entry.value("type", std::string());
+    json s = { { "key", entry.value("key", std::string()) }, { "label", entry.value("label", std::string()) } };
+    const json def = entry.contains("default") ? entry["default"] : json();
+    if (control == "slider" || control == "spin") {
+        s["kind"] = "slider"; s["min"] = JNum(entry.value("min", json(0)), 0); s["max"] = JNum(entry.value("max", json(100)), 100); s["default"] = JNum(def, 0);
+    } else if (control == "checkbox" || control == "togglebutton") {
+        s["kind"] = "check"; s["default"] = JNum(def, 0) != 0 ? 1 : 0;
+    } else if (control == "choice" || control == "combobox") {
+        s["kind"] = "choice"; if (!def.is_null()) s["default"] = def;
+        s["choices"] = entry.contains("options") && entry["options"].is_array() ? entry["options"] : json::array();
+    } else {
+        s["kind"] = "text"; if (!def.is_null()) s["default"] = def;
+        if (type == "float") { s["numeric"] = true; if (entry.contains("min")) s["min"] = JNum(entry["min"], 0); }
+    }
+    if (entry.contains("description") && entry["description"].is_string()) s["description"] = entry["description"];
+    if (!group.empty()) s["group"] = group;
+    out.push_back(std::move(s));
+}
+
+std::vector<json> ControlsFromMetadata(const json& md, RenderableEffect* eff) {
+    std::vector<json> out;
+    if (!md.is_object() || !md.contains("properties") || !md["properties"].is_array()) return out;
+    const std::string fp = EffectMetadataKeys::FilePrefix(md);
+    for (const auto& p : md["properties"]) {
+        if (p.value("platform", std::string()) == "ipad") continue;
+        const std::string control = p.value("controlType", std::string("slider"));
+        if (control == "custom") {
+            if (p.contains("serializedSettings") && p["serializedSettings"].is_array())
+                for (const auto& e : p["serializedSettings"]) AddCompound(out, e, "");
+            continue;
+        }
+        AddControl(out, fp, p, eff, "");
+    }
+    return out;
+}
+
+const json& SharedPanel(const std::string& name) { // 'Blending' | 'Buffer' | 'Color'
+    static std::map<std::string, json> cache;
+    static const json empty;
+    auto it = cache.find(name);
+    if (it != cache.end()) return it->second;
+    if (!g_ctx) return empty;
+    std::ifstream f(g_ctx->GetEffectManager().GetMetadataDir() + "/shared/" + name + ".json");
+    json md = f.is_open() ? json::parse(f, nullptr, false) : json();
+    if (md.is_discarded()) md = json();
+    return cache.emplace(name, std::move(md)).first->second;
+}
+
+// Controls for an effect type, or for the shared panels 'Blending' (layer: T_ keys), 'Buffer' (B_), 'Color' (C_ palette-map keys).
+std::vector<json> ControlsFor(const std::string& name) {
+    if (!g_ctx) return {};
+    for (const char* p : { "Blending", "Buffer", "Color" })
+        if (name == p) return ControlsFromMetadata(SharedPanel(p), nullptr);
+    RenderableEffect* eff = g_ctx->GetEffectManager().GetEffect(name);
+    if (!eff || !eff->HasMetadata()) return {};
+    return ControlsFromMetadata(eff->GetMetadata(), eff);
+}
+
+napi_value GetEffectControls(napi_env env, napi_callback_info info) {
+    Args a(env, info);
+    napi_value arr;
+    napi_create_array(env, &arr);
+    uint32_t k = 0;
+    for (const auto& c : ControlsFor(a.str(0))) napi_set_element(env, arr, k++, JsonToNapi(env, c));
+    return arr;
+}
+
+// getEffectValues(id) -> { settings: {key: value}, palette: {key: value} }  (raw strings as stored)
+napi_value GetEffectValues(napi_env env, napi_callback_info info) {
+    Args a(env, info);
+    if (!g_ctx || !g_ctx->IsSequenceLoaded()) return Null(env);
+    Effect* ef = FindEffect(a.num(0));
+    if (!ef) return Null(env);
+    json o = { { "settings", json::object() }, { "palette", json::object() } };
+    for (auto it = ef->GetSettings().begin(); it != ef->GetSettings().end(); ++it) o["settings"][it->first] = ef->GetSetting(it->first);
+    for (auto it = ef->GetPaletteMap().begin(); it != ef->GetPaletteMap().end(); ++it) o["palette"][it->first] = ef->GetPaletteMap().Get(it->first, "");
+    return JsonToNapi(env, o);
+}
+
+// Validate and apply one setting. Unknown keys and out-of-range values are refused.
+bool CheckValue(const json& c, const std::string& v) {
+    if (v.find('\n') != std::string::npos || v.find('\r') != std::string::npos) return false;
+    const std::string kind = c.value("kind", std::string());
+    if (kind == "check") return v == "0" || v == "1";
+    if (kind == "slider") {
+        if (v.empty()) return false;
+        char* e = nullptr;
+        const double d = strtod(v.c_str(), &e);
+        if (*e != '\0' || !std::isfinite(d)) return false;
+        if (!c.value("decimal", false) && d != std::floor(d)) return false;
+        return d >= c.value("min", -1e300) && d <= c.value("max", 1e300);
+    }
+    if (kind == "choice") {
+        if (c.value("freeText", false) || c.contains("dynamic")) return true;
+        if (c.contains("choices") && c["choices"].is_array() && !c["choices"].empty()) {
+            for (const auto& o : c["choices"]) if (o.is_string() && o.get<std::string>() == v) return true;
+            return false;
+        }
+        return true;
+    }
+    if (c.value("numeric", false)) { char* e = nullptr; const double d = strtod(v.c_str(), &e); return !v.empty() && *e == '\0' && d >= c.value("min", 0.0); }
+    return true;
+}
+
+napi_value SetEffectSetting(napi_env env, napi_callback_info info) {
+    Args a(env, info);
+    if (!CanEdit() || a.argc < 3) return Bool(env, false);
+    Effect* ef = FindEffect(a.num(0));
+    if (!ef || ef->IsLocked()) return Bool(env, false);
+    const std::string key = a.str(1), val = a.str(2);
+    json found;
+    for (const std::string& n : { ef->GetEffectName(), std::string("Blending"), std::string("Buffer"), std::string("Color") })
+        for (const auto& c : ControlsFor(n)) if (c.value("key", std::string()) == key) { found = c; break; }
+    if (found.is_null() || !CheckValue(found, val)) return Bool(env, false);
+    SettingsChange sc;
+    sc.keys[key] = val;
+    auto& exec = g_ctx->GetSequenceElements().GetCommandExecutor();
+    const bool palette = key.rfind("C_", 0) == 0;
+    if (!exec.ModifyEffect(ef, std::nullopt, palette ? SettingsChange{} : sc, palette ? sc : SettingsChange{}, false)) return Bool(env, false);
+    g_dirty = true;
+    return Bool(env, true);
+}
+
+// setEffectPalette(id, slot 1-8, { color?: '#RRGGBB', enabled?: boolean })
+napi_value SetEffectPalette(napi_env env, napi_callback_info info) {
+    Args a(env, info);
+    if (!CanEdit() || a.argc < 3) return Bool(env, false);
+    Effect* ef = FindEffect(a.num(0));
+    const int slot = (int)a.num(1);
+    if (!ef || ef->IsLocked() || slot < 1 || slot > 8) return Bool(env, false);
+    std::string color; int enabled = -1;
+    napi_value o = a.v[2], v;
+    bool has = false;
+    if (napi_has_named_property(env, o, "color", &has) == napi_ok && has) {
+        napi_get_named_property(env, o, "color", &v);
+        size_t len = 0;
+        if (napi_get_value_string_utf8(env, v, nullptr, 0, &len) != napi_ok) return Bool(env, false);
+        color.assign(len, '\0'); napi_get_value_string_utf8(env, v, color.data(), len + 1, &len);
+        if (color.size() != 7 || color[0] != '#') return Bool(env, false);
+        for (size_t i = 1; i < 7; ++i) if (!isxdigit((unsigned char)color[i])) return Bool(env, false);
+        for (auto& ch : color) ch = (char)toupper((unsigned char)ch);
+    }
+    if (napi_has_named_property(env, o, "enabled", &has) == napi_ok && has) {
+        napi_get_named_property(env, o, "enabled", &v);
+        bool b = false;
+        if (napi_get_value_bool(env, v, &b) != napi_ok) return Bool(env, false);
+        enabled = b ? 1 : 0;
+    }
+    if (color.empty() && enabled < 0) return Bool(env, false);
+    static const char* defaults[8] = { "#FFFFFF", "#FF0000", "#00FF00", "#0000FF", "#FFFF00", "#000000", "#00FFFF", "#FF00FF" };
+    const std::string btn = "C_BUTTON_Palette" + std::to_string(slot), chk = "C_CHECKBOX_Palette" + std::to_string(slot);
+    SettingsChange sc;
+    if (!color.empty()) sc.keys[btn] = color;
+    else if (enabled == 1 && !ef->GetPaletteMap().Contains(btn)) sc.keys[btn] = std::string(defaults[slot - 1]);
+    if (enabled == 1) sc.keys[chk] = std::string("1");
+    else if (enabled == 0) sc.keys[chk] = std::nullopt;
+    if (!g_ctx->GetSequenceElements().GetCommandExecutor().ModifyEffect(ef, std::nullopt, SettingsChange{}, sc, false)) return Bool(env, false);
+    g_dirty = true;
+    return Bool(env, true);
+}
+
 napi_value IsDirty(napi_env env, napi_callback_info) { return Bool(env, g_dirty); }
 
 napi_value SaveSequence(napi_env env, napi_callback_info) {
@@ -881,6 +1183,7 @@ napi_value SaveSequence(napi_env env, napi_callback_info) {
 napi_value Close(napi_env env, napi_callback_info) {
     if (g_rendering) return Bool(env, false);
     g_ctx.reset();
+    GLContextManager::Instance().Shutdown(); // join the GL worker thread now; at process exit it would run inside the DLL unload
     return Bool(env, true);
 }
 
@@ -896,6 +1199,10 @@ napi_value Init(napi_env env, napi_value exports) {
         { "copyEffect", nullptr, CopyEffect, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "getEffectSettings", nullptr, GetEffectSettings, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "setEffectFades", nullptr, SetEffectFades, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "getEffectControls", nullptr, GetEffectControls, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "getEffectValues", nullptr, GetEffectValues, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "setEffectSetting", nullptr, SetEffectSetting, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "setEffectPalette", nullptr, SetEffectPalette, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "isDirty", nullptr, IsDirty, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "saveSequence", nullptr, SaveSequence, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "getPreviews", nullptr, GetPreviews, nullptr, nullptr, nullptr, napi_default, nullptr },

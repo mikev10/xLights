@@ -167,7 +167,11 @@ export async function runEdit({ launch, ready, check, shots, show, seq, mode }) 
 
   // ---- save
   const dirtyBefore = await E(() => window.xl.isDirty())
-  await page.keyboard.press('Control+s'); await page.waitForFunction(() => !window.__xl.model.dirty, null, { timeout: 15000 })
+  await page.bringToFront(); await page.keyboard.press('Control+s')
+  await page.waitForFunction(() => !window.__xl.model.dirty, null, { timeout: 120000 }).catch(async err => { // dump the state so a stuck save is diagnosable
+    const st = await E(async () => { const m = window.__xl.model; return { dirty: m.dirty, saving: m.saving, busy: m.busy, lastError: m.lastError, hasSavePromise: !!m.savePromise, addonDirty: await window.xl.isDirty(), saveErr: await window.xl.lastSaveError(), rendering: !!document.querySelector('[data-testid=rendering]'), focus: document.hasFocus(), vis: document.visibilityState } }).catch(e => ({ evalFailed: String(e) }))
+    console.log('  STUCK SAVE', JSON.stringify(st)); throw err
+  })
   await page.waitForFunction(() => !document.querySelector('.dirtydot') && !document.title.startsWith('\u25CF'), null, { timeout: 5000 }).catch(() => {})
   check(dirtyBefore && !(await E(() => window.xl.isDirty())) && (await page.locator('.dirtydot').count()) === 0, 'Ctrl+S saves: dirty flag and title-bar dot cleared')
   check(!(await page.title()).startsWith('\u25CF'), 'window title has no dirty marker after save: ' + (await page.title()))

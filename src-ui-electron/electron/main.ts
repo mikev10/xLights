@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import { Readable } from 'node:stream'
 import { pathToFileURL } from 'node:url'
 import * as bridge from './bridge'
-import type { LayoutPrefs, LoadedShow, OpenResult, RenderState, SequenceFile } from '../src/shared/types'
+import type { LayoutPrefs, LoadedShow, OpenResult, RenderState, SequenceFile, PreviewNodes } from '../src/shared/types'
 import { DEFAULT_LAYOUT, STATIC_PANELS, PANEL_TITLES } from '../src/shared/types'
 import type { PanelId, StaticPanelId } from '../src/shared/types'
 
@@ -201,15 +201,29 @@ function registerIpc(): void {
     return { info, hasAudio: !!mediaFile, elements: bridge.getSequenceElements(), capabilities: bridge.capabilities(), previews, preview }
   })
   ipcMain.handle('seq:render', async () => {
+    // One render at a time: a second request waits for the first. (Overwriting renderRunning let edits and Save run while the first render was still going.)
+    while (renderRunning) await renderRunning
     send({ phase: 'rendering', message: 'Rendering sequence…' })
+    let mine: Promise<unknown> | null = null
     try {
-      const rp = bridge.render(); renderRunning = rp.catch(() => false)
-      const ok = await rp; renderRunning = null
+      const rp = bridge.render(); renderRunning = mine = rp.catch(() => false)
+      const ok = await rp; if (renderRunning === mine) renderRunning = null
       send({ phase: ok ? 'done' : 'error', message: ok ? undefined : 'Render reported failure' })
       return ok
     } catch (e) { send({ phase: 'error', message: String(e) }); throw e }
+    finally { if (mine && renderRunning === mine) renderRunning = null }
   })
-  ipcMain.handle('seq:nodes', (_e, name?: string) => bridge.getPreviewNodes(name || undefined))
+  ipcMain.handle('seq:nodes', (_e, name?: string) => {
+    const p = bridge.getPreviewNodes(name || undefined) as (PreviewNodes & { backgroundImage?: string }) | null
+    if (!p) return p
+    // The layout's background image is served through xl-media (the renderer never sees the file path).
+    const file = p.backgroundImage || ''
+    delete p.backgroundImage
+    const key = p.preview ?? name ?? 'Default'
+    if (file) { bgFiles.set(key, file); p.backgroundUrl = `xl-media://current/bg/${encodeURIComponent(key)}?v=${++bgVersion}` }
+    else { bgFiles.delete(key); p.backgroundUrl = '' }
+    return p
+  })
   // Edits wait for any running render (the addon refuses edits mid-render).
   const afterRender = async <T,>(fn: () => T): Promise<T> => { while (renderRunning) await renderRunning; return fn() }
   ipcMain.on('app:dirty', (_e, d: boolean) => { uiDirty = !!d })
@@ -219,6 +233,10 @@ function registerIpc(): void {
   ipcMain.handle('edit:move', (_e, id: number, el: string, l: number, s: number, e: number) => afterRender(() => bridge.moveEffect(id, el, l, s, e)))
   ipcMain.handle('edit:copy', (_e, id: number, el: string, l: number, s: number) => afterRender(() => bridge.copyEffect(id, el, l, s)))
   ipcMain.handle('edit:fades', (_e, id: number, i: number, o: number) => afterRender(() => bridge.setEffectFades(id, i, o)))
+  ipcMain.handle('edit:controls', (_e, name: string) => bridge.getEffectControls(name))
+  ipcMain.handle('edit:values', (_e, id: number) => bridge.getEffectValues(id))
+  ipcMain.handle('edit:set', (_e, id: number, key: string, v: string) => afterRender(() => bridge.setEffectSetting(id, key, v)))
+  ipcMain.handle('edit:palette', (_e, id: number, slot: number, p: { color?: string; enabled?: boolean }) => afterRender(() => bridge.setEffectPalette(id, slot, p)))
   ipcMain.handle('edit:delete', (_e, id: number) => afterRender(() => bridge.deleteEffect(id)))
   ipcMain.handle('edit:dirty', () => bridge.isDirty())
   const doSave = () => afterRender(() => {
@@ -267,15 +285,23 @@ function registerIpc(): void {
   ipcMain.handle('seq:frames', (_e, start: number, count: number) => bridge.getFrames(start, count))
 }
 
+const bgFiles = new Map<string, string>() // preview name -> image path reported by the addon
+let bgVersion = 0
+
 function registerMedia(): void {
   // Serves only the currently-open sequence's audio; the URL carries no path.
   protocol.handle('xl-media', async req => {
-    if (!mediaFile) return new Response('no media', { status: 404 })
+    let mf = mediaFile
+    const u = new URL(req.url)
+    if (u.pathname.startsWith('/bg/')) { // layout background image of a preview, only files the addon reported
+      mf = bgFiles.get(decodeURIComponent(u.pathname.slice(4))) ?? ''
+    }
+    if (!mf) return new Response('no media', { status: 404 })
     let st: fs.Stats
-    try { st = await fs.promises.stat(mediaFile) } catch { return new Response('no media', { status: 404 }) }
+    try { st = await fs.promises.stat(mf) } catch { return new Response('no media', { status: 404 }) }
     const size = st.size
-    const ext = path.extname(mediaFile).toLowerCase()
-    const type = ({ '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.m4a': 'audio/mp4', '.aac': 'audio/aac', '.flac': 'audio/flac' } as Record<string, string>)[ext] ?? 'application/octet-stream'
+    const ext = path.extname(mf).toLowerCase()
+    const type = ({ '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.m4a': 'audio/mp4', '.aac': 'audio/aac', '.flac': 'audio/flac', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.bmp': 'image/bmp', '.webp': 'image/webp' } as Record<string, string>)[ext] ?? 'application/octet-stream'
     const base: Record<string, string> = { 'Content-Type': type, 'Accept-Ranges': 'bytes', 'Access-Control-Allow-Origin': '*' }
     const m = /^bytes=(\d*)-(\d*)$/.exec(req.headers.get('range') ?? '')
     let start = 0, end = size - 1, partial = false
@@ -285,7 +311,7 @@ function registerMedia(): void {
       if (start > end || start >= size) return new Response(null, { status: 416, headers: { ...base, 'Content-Range': `bytes */${size}` } })
       partial = true
     }
-    const stream = fs.createReadStream(mediaFile, { start, end })
+    const stream = fs.createReadStream(mf, { start, end })
     const body = Readable.toWeb(stream) as unknown as ReadableStream
     const headers = { ...base, 'Content-Length': String(end - start + 1), ...(partial ? { 'Content-Range': `bytes ${start}-${end}/${size}` } : {}) }
     return new Response(body, { status: partial ? 206 : 200, headers })
