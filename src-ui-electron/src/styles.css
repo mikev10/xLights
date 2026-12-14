@@ -71,7 +71,7 @@ body.dragging, body.dragging * { cursor: grabbing !important; user-select: none;
 .dockwrap { width: 400px; flex: none; border-left: 1px solid var(--line); display: flex; min-height: 0; }
 .dockprev { flex: 1; min-width: 0; }
 .stackwrap { width: 320px; flex: none; border-left: 1px solid var(--line); overflow-y: auto; }
-.cols { flex: 1; display: grid; grid-template-columns: repeat(var(--n, 4), minmax(0, 1fr)); min-width: 0; min-height: 0; }
+.cols { flex: 1; display: flex; min-width: 0; min-height: 0; } .cols > .col { flex: 1 1 0; } .cols > :first-child { border-left: 0; }
 .cols[data-cols="4"] { --n: 4; } .cols[data-cols="3"] { --n: 3; } .cols[data-cols="2"] { --n: 2; } .cols[data-cols="1"] { --n: 1; } .cols[data-cols="5"] { --n: 5; }
 .col { min-width: 0; min-height: 0; display: flex; flex-direction: column; border-left: 1px solid var(--line); }
 .col:first-child { border-left: 0; }
@@ -240,3 +240,23 @@ body.dragging, body.dragging * { cursor: grabbing !important; user-select: none;
 .pal .slot { display: block; } .pal .sw { width: 100%; max-width: none; height: 24px; }
 .pal input.tick { position: absolute; right: -3px; bottom: -4px; margin: 0; width: 14px; height: 14px; }
 .pal { padding: 8px 12px 6px; gap: 8px; } .pal.small .sw { height: 18px; } .pal.small { gap: 6px; }
+
+/* moving panels: grip on the header, a ghost that follows the pointer and a bright bar where the panel will land */
+[data-drag-handle] { cursor: grab; }
+[data-drag-handle]::before { content: ''; width: 7px; height: 14px; flex: none; opacity: .4; background: radial-gradient(circle, currentColor 1px, transparent 1.3px) 0 0 / 4px 5px; }
+[data-drag-handle]:hover::before { opacity: .9; }
+body.panelmove, body.panelmove * { cursor: grabbing !important; user-select: none; }
+.dragsrc { opacity: .35; }
+.dropmark { position: fixed; left: 0; top: 0; z-index: 55; pointer-events: none; border-radius: 3px; background: var(--accent); box-shadow: 0 0 0 1px #04130b, 0 0 16px 3px rgba(62,207,142,.75); will-change: transform; }
+.dropmark.same { background: var(--muted); box-shadow: none; opacity: .7; }
+.panelghost { position: fixed; left: 0; top: 0; z-index: 56; pointer-events: none; padding: 6px 12px; border-radius: var(--r-sm); background: var(--panel); border: 1px solid var(--accent); box-shadow: 0 8px 22px rgba(0,0,0,.6); white-space: nowrap; will-change: transform; }
+.panelghost b { display: block; font-weight: 600; } .panelghost span { color: var(--accent); font-size: 12px; } .panelghost.same { border-color: #444; } .panelghost.same span { color: var(--muted); }
+.dockprev .panelhead > span:first-child { white-space: nowrap; } .dockprev .panelhead select { min-width: 0; flex: 0 1 auto; }
+
+/* house preview: drag to move, wheel to zoom */
+.preview { cursor: grab; touch-action: none; } .preview.panning { cursor: grabbing; }
+.pvtools { z-index: 2; position: absolute; right: 8px; bottom: 8px; display: flex; align-items: center; gap: 2px; padding: 2px; border-radius: var(--r); background: rgba(17,17,17,.82); border: 1px solid var(--line); opacity: .55; transition: opacity .12s; cursor: default; }
+.preview:hover .pvtools, .preview.moved .pvtools { opacity: 1; }
+.pvtools .iconbtn { width: 26px; height: 26px; } .pvzoom { min-width: 40px; text-align: center; font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.preview.moved .pvzoom { color: var(--accent); }
+.pvmode { height: 26px; padding: 0 8px; font-size: 11.5px; font-weight: 600; border-color: transparent; background: transparent; color: var(--muted); } .pvmode.on { color: var(--accent); background: var(--accent-bg); border-color: #1d4a35; }

@@ -6,7 +6,9 @@ import { EffectPic, UiIcon } from '../effects/icon'
 import { HelpButton } from '../HelpButton'
 import { controlsFor, DEFAULT_PALETTE } from './defaults'
 import { fmtMs } from '../Timeline'
-import { PANEL_TITLES, STATIC_PANELS, type LayoutPrefs, type PanelId, type StaticPanelId } from '../shared/types'
+import type { ReactNode } from 'react'
+import { PANEL_TITLES, STATIC_PANELS, type BandId, type LayoutPrefs, type PanelId, type StaticPanelId } from '../shared/types'
+import { panelDragStart } from '../layout/panelDrag'
 
 /** What a panel needs to draw itself. Plain data, so it can be sent to a panel window. */
 export interface FxLite { uid: number; name: string; layer: number; startMs: number; endMs: number; fadeInMs: number; fadeOutMs: number }
@@ -110,7 +112,7 @@ export function PanelButtons({ id, title, ops, onClose }: { id: PanelId; title: 
   </>
 }
 const Head = ({ id, title, ops }: { id: StaticPanelId; title: string; ops: PanelOps }) =>
-  <div className="colhead"><span>{title}</span><span className="grow" /><PanelButtons id={id} title={PANEL_TITLES[id]} ops={ops} /><HelpButton topic={id} /></div>
+  <div className="colhead" data-drag-handle title="Drag to move this panel"><span>{title}</span><span className="grow" /><PanelButtons id={id} title={PANEL_TITLES[id]} ops={ops} /><HelpButton topic={id} /></div>
 
 /** Selected effects that are shown as docked columns (pinned ones live in their own window). */
 function dockedSel(model: EditModel, pinned: Set<number>) {
@@ -121,8 +123,9 @@ export function snapFor(model: EditModel, paletteSel: string | null, selFx: Fx |
   return { title: selFx ? onModel(model, selFx) : 'No effect selected', fx: selFx ? lite(selFx) : null, aboutName: selFx?.name ?? paletteSel, editable: model.editable,
     values: selFx ? model.valuesOf(selFx.uid) : null, locked: !!selFx?.locked, real: model.real }
 }
-export function dockedStatics(panels: LayoutPrefs['panels'], variant: 'four' | 'three' | 'stack'): StaticPanelId[] {
-  return STATIC_PANELS.filter(id => panels[id] === 'docked' && !(variant === 'three' && id === 'about'))
+export function dockedStatics(panels: LayoutPrefs['panels'], variant: 'four' | 'three' | 'stack', order?: BandId[]): StaticPanelId[] {
+  const all = order ? order.filter((x): x is StaticPanelId => x !== 'preview') : STATIC_PANELS
+  return all.filter(id => panels[id] === 'docked' && !(variant === 'three' && id === 'about'))
 }
 /** How many columns/sections the settings band would show (0 = band collapses). */
 export function bandCount(model: EditModel, pinned: Set<number>, panels: LayoutPrefs['panels'], variant: 'four' | 'three' | 'stack'): number {
@@ -131,17 +134,21 @@ export function bandCount(model: EditModel, pinned: Set<number>, panels: LayoutP
 }
 
 /** variant 'four' = columns in the effects row layout, 'three' = no About (panel + window), 'stack' = one 320px scroller. */
-export function SettingsColumns({ model, paletteSel, variant, panels, pinned, ops }: {
+export function SettingsColumns({ model, paletteSel, variant, panels, pinned, ops, order, previewSlot, onOrder }: {
   model: EditModel; paletteSel: string | null; variant: 'four' | 'three' | 'stack'
   panels: LayoutPrefs['panels']; pinned: Set<number>; ops: PanelOps
+  /** order of the docked panels; previewSlot = the docked house preview, placed among the columns ('four' only); onOrder gets the new order of the panels shown */
+  order: BandId[]; previewSlot?: ReactNode; onOrder: (shown: BandId[]) => void
 }) {
+  const prev = previewSlot ? <div className="dockwrap" data-drag-id="preview">{previewSlot}</div> : null
+  const drag = (e: React.PointerEvent<HTMLElement>) => panelDragStart(e, onOrder)
   const sel = dockedSel(model, pinned)
   const fx = sel[0] ?? (model.selected.size ? model.get([...model.selected][0]) ?? null : null)
   const snap = snapFor(model, paletteSel, fx)
   const ctx = fx ? modelCtx(model, fx.uid) : null
   if (sel.length >= 2) {
     const shown = sel.slice(0, 4), more = sel.length - shown.length
-    return (
+    return (<>
       <div className="cols multi" data-cols={shown.length + (more ? 1 : 0)}>
         {shown.map(f => (
           <section key={f.uid} className="col" data-effect-col={f.uid}>
@@ -150,17 +157,18 @@ export function SettingsColumns({ model, paletteSel, variant, panels, pinned, op
             <div className="colbody"><PanelBody id={`effect:${f.uid}`} snap={snapFor(model, null, f)} ctx={modelCtx(model, f.uid)} /></div>
           </section>))}
         {more > 0 && <section className="col more"><div className="colbody center">+{more} more selected</div></section>}
-      </div>)
+      </div>{prev}</>)
   }
-  const ids = dockedStatics(panels, variant)
-  if (!ids.length) return null
+  const ids = dockedStatics(panels, variant, order)
+  if (!ids.length) return prev
   const titleOf = (id: StaticPanelId) => (id === 'settings' ? snap.title : PANEL_TITLES[id])
   if (variant === 'stack') return (
-    <div className="stack">
-      {ids.map(id => <section key={id} data-panel-col={id}><Head id={id} title={titleOf(id)} ops={ops} /><PanelBody id={id} snap={snap} ctx={ctx} /></section>)}
+    <div className="stack" data-dropzone="y" onPointerDown={drag}>
+      {ids.map(id => <section key={id} data-panel-col={id} data-drag-id={id}><Head id={id} title={titleOf(id)} ops={ops} /><PanelBody id={id} snap={snap} ctx={ctx} /></section>)}
     </div>)
   return (
-    <div className={'cols ' + variant} data-cols={ids.length}>
-      {ids.map(id => <section key={id} className="col" data-panel-col={id}><Head id={id} title={titleOf(id)} ops={ops} /><div className="colbody"><PanelBody id={id} snap={snap} ctx={ctx} /></div></section>)}
+    <div className={'cols ' + variant} data-cols={ids.length} data-dropzone="x" onPointerDown={drag}>
+      {order.filter(id => id === 'preview' ? !!prev : ids.includes(id)).map(id => id === 'preview' ? <div key={id} className="dockwrap" data-drag-id="preview">{previewSlot}</div>
+        : <section key={id} className="col" data-panel-col={id} data-drag-id={id}><Head id={id} title={titleOf(id)} ops={ops} /><div className="colbody"><PanelBody id={id} snap={snap} ctx={ctx} /></div></section>)}
     </div>)
 }

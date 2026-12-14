@@ -7,6 +7,10 @@ export interface PreviewNodes {
   rgbOffsets?: Uint8Array            // 3 per node: channel offsets of r,g,b
   modelIndex: Uint16Array | Uint32Array
   models: string[]
+  /** Each model's "Pixel Size" from the layout (classic default 2), parallel to models. Missing = 2 everywhere. */
+  pixelSizes?: number[]
+  /** z per node (towards the viewer), for the 3D view. Missing = flat. */
+  depths?: Float32Array
   bounds: { minX: number; minY: number; maxX: number; maxY: number }
   placeholder: boolean
   /** Preview these nodes belong to ('Default' or a layout group name). */
@@ -58,14 +62,17 @@ export type LayoutPrefs = {
   iconSize: 's' | 'm' | 'l'         // default 'm'  (21 / 28 / 34 px)
   overflow: 'wrap' | 'scroll'       // default 'wrap'
   panels: Record<StaticPanelId, 'docked' | 'window' | 'closed'>   // default all 'docked'
+  order: BandId[]                   // left-to-right (or top-to-bottom) order of the docked panels; always holds every id once
 }
 export type StaticPanelId = 'settings' | 'colours' | 'layer' | 'about'
+export type BandId = StaticPanelId | 'preview'
 export type PanelId = StaticPanelId | `effect:${number}`
 export const STATIC_PANELS: StaticPanelId[] = ['settings', 'colours', 'layer', 'about']
 export const PANEL_TITLES: Record<StaticPanelId, string> = { settings: 'Effect settings', colours: 'Colours', layer: 'Layer', about: 'About this effect' }
 export const DEFAULT_LAYOUT: LayoutPrefs = {
   effects: 'row', preview: 'window', iconSize: 'm', overflow: 'wrap',
   panels: { settings: 'docked', colours: 'docked', layer: 'docked', about: 'docked' },
+  order: ['settings', 'colours', 'layer', 'about', 'preview'],
 }
 
 /** Playhead message from the main window to the preview window. */

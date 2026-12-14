@@ -354,9 +354,10 @@ napi_value GetPreviewNodes(napi_env env, napi_callback_info cbinfo) {
     const PreviewInfo* pinfo = nullptr;
     for (auto& p : g_previews) if (p.name == previewName) pinfo = &p;
     if (!pinfo) return Null(env);
-    struct Entry { float x, y; uint32_t ch; uint8_t cpn; uint32_t model; uint8_t off[3]; };
+    struct Entry { float x, y; uint32_t ch; uint8_t cpn; uint32_t model; uint8_t off[3]; float z; };
     std::vector<Entry> entries;
     std::vector<std::string> models;
+    std::vector<int> pixelSizes; // the model's "Pixel Size" from the layout, one per entry of models
     for (auto it = g_ctx->AllModels.begin(); it != g_ctx->AllModels.end(); ++it) {
         Model* m = it->second;
         if (!m || m->GetDisplayAs() == DisplayAsType::ModelGroup) continue;
@@ -375,17 +376,18 @@ napi_value GetPreviewNodes(napi_env env, napi_callback_info cbinfo) {
                 float x = c.screenX, y = c.screenY, z = c.screenZ;
                 loc.TranslatePoint(x, y, z);
                 if (!std::isfinite(x) || !std::isfinite(y)) continue;
-                entries.push_back({ x, y, node->ActChan, (uint8_t)node->GetChanCount(), mi, { off[0], off[1], off[2] } });
+                entries.push_back({ x, y, node->ActChan, (uint8_t)node->GetChanCount(), mi, { off[0], off[1], off[2] }, std::isfinite(z) ? z : 0.0f });
                 any = true;
             }
         }
-        if (any) models.push_back(it->first);
+        if (any) { models.push_back(it->first); pixelSizes.push_back(m->GetPixelSize()); }
     }
     const size_t count = entries.size();
     napi_value o;
     napi_create_object(env, &o);
     SetNum(env, o, "count", (double)count);
-    float* pos; uint32_t* ch; uint8_t* cpn; uint8_t* rgb; uint32_t* mi;
+    float* pos; uint32_t* ch; uint8_t* cpn; uint8_t* rgb; uint32_t* mi; float* dep;
+    napi_set_named_property(env, o, "depths", MakeTyped(env, napi_float32_array, count, dep)); // z per node, for the 3D view
     napi_set_named_property(env, o, "positions", MakeTyped(env, napi_float32_array, count * 2, pos));
     napi_set_named_property(env, o, "channels", MakeTyped(env, napi_uint32_array, count, ch));
     napi_set_named_property(env, o, "channelsPerNode", MakeTyped(env, napi_uint8_array, count, cpn));
@@ -395,7 +397,7 @@ napi_value GetPreviewNodes(napi_env env, napi_callback_info cbinfo) {
     for (size_t i = 0; i < count; ++i) {
         const Entry& e = entries[i];
         pos[i * 2] = e.x; pos[i * 2 + 1] = e.y;
-        ch[i] = e.ch; cpn[i] = e.cpn; mi[i] = e.model;
+        ch[i] = e.ch; cpn[i] = e.cpn; mi[i] = e.model; dep[i] = e.z;
         rgb[i * 3] = e.off[0]; rgb[i * 3 + 1] = e.off[1]; rgb[i * 3 + 2] = e.off[2];
         minX = std::min(minX, e.x); maxX = std::max(maxX, e.x);
         minY = std::min(minY, e.y); maxY = std::max(maxY, e.y);
@@ -405,6 +407,10 @@ napi_value GetPreviewNodes(napi_env env, napi_callback_info cbinfo) {
     napi_create_array(env, &arr);
     for (uint32_t i = 0; i < models.size(); ++i) napi_set_element(env, arr, i, Str(env, models[i]));
     napi_set_named_property(env, o, "models", arr);
+    napi_value ps;
+    napi_create_array(env, &ps);
+    for (uint32_t i = 0; i < pixelSizes.size(); ++i) { napi_value v; napi_create_double(env, (double)pixelSizes[i], &v); napi_set_element(env, ps, i, v); }
+    napi_set_named_property(env, o, "pixelSizes", ps);
     napi_value b;
     napi_create_object(env, &b);
     SetNum(env, b, "minX", minX); SetNum(env, b, "minY", minY);

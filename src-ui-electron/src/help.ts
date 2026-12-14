@@ -52,7 +52,7 @@ export const PANEL_HELP: Record<PanelTopic, PanelHelp> = {
       'Each row is a prop or group, and each block is one effect that runs for that stretch of time. The red line is the playhead.',
       'Click a block to select it (Shift or Ctrl to select several). Drag it to move it, drag its left or right edge to change its length, press Delete to remove it.',
       'Blocks snap to timing marks, to neighbouring blocks and to the playhead. Hold Alt while dragging to turn snapping off.',
-      'Ctrl+Z undoes, Ctrl+Y redoes, Ctrl+S saves. Mouse wheel scrolls up and down, Shift+wheel scrolls sideways, Ctrl+wheel zooms.',
+      'Ctrl+Z undoes, Ctrl+Y redoes, Ctrl+S saves. Mouse wheel scrolls up and down, Shift+wheel scrolls sideways, Ctrl+wheel zooms. While dragging an effect in, the wheel makes it longer or shorter. Shift+Right and Shift+Left make the selected effect longer or shorter, one timing mark at a time.',
     ],
   },
 }

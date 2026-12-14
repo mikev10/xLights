@@ -12,7 +12,7 @@
     "start": "node scripts/start.mjs",
     "dev": "node scripts/dev.mjs",
     "verify": "npm run build && node scripts/verify.mjs && node scripts/verify-save.mjs",
-    "verify:ui": "npm run build && node scripts/verify-layout.mjs && node scripts/verify-timeline.mjs && node scripts/verify-blocks.mjs && node scripts/verify-settings.mjs",
+    "verify:ui": "npm run build && node scripts/verify-layout.mjs && node scripts/verify-timeline.mjs && node scripts/verify-blocks.mjs && node scripts/verify-settings.mjs && node scripts/verify-drag.mjs && node scripts/verify-preview.mjs && node scripts/verify-length.mjs",
     "test:unit": "node --test src/layout/balanceRows.test.ts"
   },
   "devDependencies": {

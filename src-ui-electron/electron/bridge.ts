@@ -14,7 +14,7 @@ interface Addon {
   getPreviews?(): string[]
   getPreviewNodes?(name?: string): {
     count: number; positions: Float32Array; channels: Uint32Array; channelsPerNode: Uint8Array
-    rgbOffsets?: Uint8Array; modelIndex: Uint16Array | Uint32Array; models: string[]
+    rgbOffsets?: Uint8Array; modelIndex: Uint16Array | Uint32Array; models: string[]; pixelSizes?: number[]; depths?: Float32Array
     bounds: { minX: number; minY: number; maxX: number; maxY: number }
   }
   getSequenceElements?(): TimelineElement[]

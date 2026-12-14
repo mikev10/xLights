@@ -1,5 +1,7 @@
 // Entry point of the separate House Preview window. Shows the same preview as the docked one, driven by
 // the playhead the main window sends (window.xl.sendPlayhead). Frames come from the main process.
+import './theme.css'
+import './styles.css'
 import { createRoot } from 'react-dom/client'
 import { useEffect, useRef, useState } from 'react'
 import { Player } from './playback'

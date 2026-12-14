@@ -9,6 +9,8 @@ export interface TimelineApi {
   copy?: () => void; cut?: () => void; paste?: (at?: { row: number; layer: number; ms: number }) => void; duplicate?: () => void
   selectAllInRow?: (row: number) => void; deleteRowEffects?: (row: number) => void
   snapEdge?: (which: 'start' | 'end') => void; stretchToGap?: () => void
+  /** Shift+Right / Shift+Left: move the end of the selected effects one step (timing mark, or 0.25 s) later or earlier */
+  nudgeEnd?: (dir: 1 | -1) => void
   addSelectedHere?: (row: number, layer: number, ms: number) => void
   hoverInfo?: () => { ms: number; row: number; layer: number } | null
   activeRow?: () => number

@@ -51,6 +51,7 @@ function sanitizeLayout(l: LayoutPrefs): LayoutPrefs {
     iconSize: pick(l.iconSize, ['s', 'm', 'l'], DEFAULT_LAYOUT.iconSize),
     overflow: pick(l.overflow, ['wrap', 'scroll'], DEFAULT_LAYOUT.overflow),
     panels: Object.fromEntries(STATIC_PANELS.map(id => [id, pick((l.panels ?? {})[id], ['docked', 'window', 'closed'], 'docked')])) as LayoutPrefs['panels'],
+    order: (() => { const all = DEFAULT_LAYOUT.order; const got = Array.isArray(l.order) ? l.order.filter((x, i, a) => all.includes(x) && a.indexOf(x) === i) : []; return [...got, ...all.filter(x => !got.includes(x))] })(),
   }
 }
 let layout: LayoutPrefs = sanitizeLayout({ ...DEFAULT_LAYOUT })

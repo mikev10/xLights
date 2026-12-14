@@ -15,7 +15,8 @@ import { EffectsPanel } from './effects/EffectsPanel'
 import { SettingsColumns } from './settings/SettingsColumns'
 import { LayoutMenu, type MenuPanelId } from './layout/LayoutMenu'
 import { PanelButtons, bandCount, snapFor, lite, onModel, type PanelOps, type PanelSnap } from './settings/SettingsColumns'
-import { STATIC_PANELS, type PanelId, type StaticPanelId } from './shared/types'
+import { STATIC_PANELS, type BandId, type PanelId, type StaticPanelId } from './shared/types'
+import { mergeOrder } from './layout/panelDrag'
 import { getLayout, setLayout, onLayoutChanged, sendPlayhead, sendPreviewName, type LayoutPrefs } from './layout/prefs'
 import { EditTools, Transport, type TimelineApi } from './Toolbar'
 
@@ -210,6 +211,7 @@ export function App() {
       else if (mod && (e.key === '+' || e.key === '=')) { e.preventDefault(); tlApi.current.zoomBy?.(1.4) }
       else if (mod && e.key === '-') { e.preventDefault(); tlApi.current.zoomBy?.(0.7) }
       else if (!mod && e.key.toLowerCase() === 'h') { e.preventDefault(); tlApi.current.hideActiveRow?.() }
+      else if (e.shiftKey && !mod && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) { e.preventDefault(); tlApi.current.nudgeEnd?.(e.key === 'ArrowRight' ? 1 : -1) }
       else if (e.key === 'F1') { e.preventDefault(); const f = [...m.selected].map(u => m.get(u))[0]; if (f) setAboutFx(f.name) }
       else if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) { e.preventDefault(); tlApi.current.openMenuAtCursor?.() }
       else if ((e.key === 'Delete' || e.key === 'Backspace') && m.editable) { e.preventDefault(); m.deleteSelected() }
@@ -270,14 +272,15 @@ export function App() {
 
   const dockedPreview = ready && docked && !previewHidden ? (
     <div className="panel dockprev">
-      <div className="panelhead"><span>House preview</span>{picker}<span className="grow" /><PanelButtons id="settings" title="House preview" ops={{ pop: () => changeLayout({ preview: 'window' }), close: () => setPreviewHidden(true) }} /><HelpButton topic="preview" /></div>
+      <div className="panelhead" data-drag-handle={layout.effects === 'row' ? '' : undefined} title={layout.effects === 'row' ? 'Drag to move this panel' : undefined}><span>House preview</span>{picker}<span className="grow" /><PanelButtons id="settings" title="House preview" ops={{ pop: () => changeLayout({ preview: 'window' }), close: () => setPreviewHidden(true) }} /><HelpButton topic="preview" /></div>
       <Preview player={player} nodes={nodes} />
       {layout.effects !== 'row' && <Transport player={player} compact />}
     </div>) : null
-  const settings = (variant: 'four' | 'three' | 'stack') => ready ? <SettingsColumns model={model} paletteSel={paletteSel} variant={variant} panels={layout.panels} pinned={pinned} ops={ops} /> : null
+  const reorder = (shown: BandId[]) => { const order = mergeOrder(layout.order, shown); setLayoutState(l => ({ ...l, order })); changeLayout({ order }) } // shown at once, saved behind
+  const settings = (variant: 'four' | 'three' | 'stack', previewSlot?: React.ReactNode) => ready ? <SettingsColumns model={model} paletteSel={paletteSel} variant={variant} panels={layout.panels} pinned={pinned} ops={ops} order={layout.order} previewSlot={previewSlot} onOrder={reorder} /> : null
   const nCols = (v: 'four' | 'three' | 'stack') => ready ? bandCount(model, pinned, layout.panels, v) : 0
   const band = layout.effects === 'row'
-    ? (nCols('four') || dockedPreview) ? <div className="band">{settings('four')}{dockedPreview && <div className="dockwrap">{dockedPreview}</div>}</div> : null
+    ? (nCols('four') || dockedPreview) ? <div className="band">{settings('four', dockedPreview)}</div> : null
     : dockedPreview ? <div className="band split">{dockedPreview}{nCols('stack') > 0 && <div className="stackwrap">{settings('stack')}</div>}</div>
       : nCols('three') ? <div className="band">{settings('three')}</div> : null
   const selFx = model && model.selected.size === 1 ? model.get([...model.selected][0]) : null

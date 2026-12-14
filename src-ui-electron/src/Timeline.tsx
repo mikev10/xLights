@@ -216,7 +216,16 @@ export function Timeline({ player, model, ui, wave, audioName, bus, paletteRef, 
       consider(player.timeMs); consider(0); consider(dur)
       return best
     }
-    const dropGhost = (t: number, row: number, layer: number, alt: boolean, name: string): Ghost => {
+    /** The next step from t: the next (dir 1) or previous (dir -1) mark of the timing tracks that are on; a quarter second where there is none. */
+    const stepEdge = (t: number, dir: 1 | -1): number => {
+      const tp = model.timingPts, EPS = 1
+      if (dir > 0) { for (const p of tp) if (p > t + EPS) return p }
+      else for (let i = tp.length - 1; i >= 0; i--) if (tp[i] < t - EPS) return tp[i]
+      return tp.length ? t + dir * 250 : Math.round((t + dir * 250) / frameMs) * frameMs
+    }
+    /** New end for a block s..e moved one step: never past `hi`, and never shorter than its first step. */
+    const stepEnd = (s: number, e: number, dir: 1 | -1, hi: number): number => { const n = stepEdge(e, dir); return dir > 0 ? Math.min(hi, n) : n <= s + 1 ? e : n }
+    const dropGhost = (t: number, row: number, layer: number, alt: boolean, name: string, steps = 0): Ghost => {
       const mk = (s: number, e: number, valid: boolean): Ghost => ({ row, layer, s, e, valid, name, label: `${fmtMs(s)} - ${fmtMs(e)}  (${((e - s) / 1000).toFixed(2)} s)` })
       if (row < 0 || model.isTiming(row)) return mk(t, t + 1000, false)
       const g = model.gap(row, layer, t)
@@ -233,7 +242,11 @@ export function Timeline({ player, model, ui, wave, audioName, bus, paletteRef, 
         if (ph <= t && ph > s0) s0 = ph
         if (ph > t && ph < e0) e0 = ph
         s = s0; e = e0
+        // nothing to stop at (no later effect, no mark, no playhead): one step, not the rest of the song
+        if (e >= dur - 1 && g.hi >= dur - 1) { if (s === g.lo && t - s > 1000) s = t; e = Math.min(dur, model.timingPts.length ? stepEdge(s, 1) : s + 1000) }
       }
+      // wheel while dragging: longer or shorter, one step at a time, never into the next effect
+      for (let i = 0; i < Math.abs(steps); i++) { const n = stepEnd(s, e, steps > 0 ? 1 : -1, g.hi); if (n === e) break; e = n }
       return mk(s, e, e - s >= frameMs - 1e-6 && model.canPlace(row, layer, s, e))
     }
 
@@ -520,8 +533,18 @@ export function Timeline({ player, model, ui, wave, audioName, bus, paletteRef, 
       else if (d.mode === 'create') { if (d.moved && d.e - d.s >= frameMs) model.add(d.row, d.layer, d.name, d.s, d.e); else if (!d.moved) { model.select(null); seekPx(e.clientX) } }
     }
     const onLeave = () => { hover = null; dirty = true }
+    let dropSteps = 0, lastOver: { x: number; y: number; alt: boolean; name: string } | null = null
+    const reGhost = () => {
+      const o = lastOver; if (!o) return
+      const H = hit(o.x, o.y); ghost = H.row >= 0 ? dropGhost(H.t, H.row, H.layer, o.alt || !snapRef.current, o.name, dropSteps) : null; dirty = true
+    }
     const wheel = (e: WheelEvent) => {
       e.preventDefault()
+      if (ghost && lastOver) { // an effect is being dragged in: the wheel changes its length
+        const before = ghost.e; dropSteps += e.deltaY < 0 ? 1 : -1; reGhost()
+        if (ghost && ghost.e === before) dropSteps -= e.deltaY < 0 ? 1 : -1 // at a limit: do not bank steps
+        return
+      }
       if (e.ctrlKey || e.metaKey) {
         const r = canvas.getBoundingClientRect(), mx = e.clientX - r.left - LABEL_W, tAt = (mx + view.scrollX) / view.pps
         view.pps = Math.min(2000, Math.max(2, view.pps * Math.exp(-e.deltaY * 0.0015))); view.scrollX = tAt * view.pps - mx
@@ -549,11 +572,11 @@ export function Timeline({ player, model, ui, wave, audioName, bus, paletteRef, 
     const inCanvas = (x: number, y: number) => { const r = canvas.getBoundingClientRect(); return x >= r.left + LABEL_W && x <= r.right && y >= r.top + RULER_H && y <= r.bottom }
     bus.current = {
       over: (x, y, alt0, name) => {
-        if (!inCanvas(x, y) || !model.editable) { if (ghost) { ghost = null; dirty = true } return }
-        const H = hit(x, y); ghost = H.row >= 0 ? dropGhost(H.t, H.row, H.layer, alt0 || !snapRef.current, name) : null; dirty = true
+        if (!inCanvas(x, y) || !model.editable) { lastOver = null; if (ghost) { ghost = null; dirty = true } return }
+        lastOver = { x, y, alt: alt0, name }; reGhost()
       },
-      drop: (x, y, _a, name) => { const g = ghost; ghost = null; dirty = true; if (!g || !g.valid || !inCanvas(x, y)) return false; return !!model.add(g.row, g.layer, name, g.s, g.e) },
-      leave: () => { ghost = null; dirty = true },
+      drop: (x, y, _a, name) => { const g = ghost; ghost = null; lastOver = null; dropSteps = 0; dirty = true; if (!g || !g.valid || !inCanvas(x, y)) return false; return !!model.add(g.row, g.layer, name, g.s, g.e) },
+      leave: () => { ghost = null; lastOver = null; dropSteps = 0; dirty = true },
     }
 
     const msg = (m: string) => model.onMessage?.(m)
@@ -593,6 +616,15 @@ export function Timeline({ player, model, ui, wave, audioName, bus, paletteRef, 
         const s = which === 'start' ? m : f.startMs, e = which === 'end' ? m : f.endMs
         if (e - s < frameMs - 1e-6 || !model.canPlace(f.row, f.layer, s, e, new Set([f.uid]))) { msg("Can't snap there: it would overlap a neighbour or become too short."); return }
         model.moveMany([{ uid: f.uid, row: f.row, layer: f.layer, s, e }])
+      },
+      nudgeEnd: dir => {
+        if (!model.editable) return
+        const items = sel().filter(f => !model.isTiming(f.row) && !f.locked).map(f => {
+          const hi = model.gap(f.row, f.layer, f.endMs, new Set([f.uid])).hi
+          return { uid: f.uid, row: f.row, layer: f.layer, s: f.startMs, e: stepEnd(f.startMs, f.endMs, dir, hi), was: f.endMs }
+        }).filter(i => i.e !== i.was)
+        if (!items.length) { if (sel().length) msg(dir > 0 ? "Can't make it longer: the next effect or the end of the song is in the way." : "Can't make it any shorter."); return }
+        model.moveMany(items.map(({ was: _w, ...i }) => i))
       },
       stretchToGap: () => {
         const f = sel()[0]; if (!f || sel().length !== 1) return
