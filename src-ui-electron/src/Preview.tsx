@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef } from 'react'
+import { usePreview3d } from './layout/preview3d'
 import type { PreviewNodes } from './shared/types'
 import type { Player } from './playback'
 import { useHousePicture } from './layout/housePicture'
@@ -48,8 +49,8 @@ export function Preview({ player, nodes }: { player: Player; nodes: PreviewNodes
   const zoomLabel = useRef<HTMLSpanElement>(null)
   const viewApi = useRef({ zoomIn: () => {}, zoomOut: () => {}, fit: () => {} })
   const picUrl = showPic && nodes.backgroundUrl ? nodes.backgroundUrl : ''
-  const [three, setThree] = useState(() => localStorage.getItem('xl.preview3d') !== '0') // 3D unless switched off
-  const flip = () => setThree(t => { localStorage.setItem('xl.preview3d', t ? '0' : '1'); return !t })
+  const [three, setThree] = usePreview3d() // 3D unless switched off; shared with the View menu and the other window
+  const flip = () => setThree(!three)
 
   useEffect(() => {
     const cv = canvas.current!, host = wrap.current!

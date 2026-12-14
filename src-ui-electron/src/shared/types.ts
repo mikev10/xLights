@@ -118,6 +118,8 @@ export interface XlApi {
   deleteEffect(id: number): Promise<boolean>
   isDirty(): Promise<boolean>
   saveSequence(): Promise<boolean>
+  /** Asks where, then copies the sequence file as last saved. Returns the new path, null if cancelled, or { error }. */
+  copySequence(path: string): Promise<string | null | { error: string }>
   /** Human-readable reason for the most recent failed saveSequence() ('' if none). */
   lastSaveError(): Promise<string>
   getLayout(): Promise<LayoutPrefs>

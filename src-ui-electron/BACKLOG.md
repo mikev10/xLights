@@ -12,6 +12,9 @@ Status: `todo`, `doing`, `done (not committed)`, `done`.
 | 6 | Idle colours uneven: some lights brighter than others | done (not committed) | Overlapping lights no longer add up; unlit lights are one neutral grey; smallest light is 1.6 screen px (classic allows 1 px, which looked uneven). |
 | 7 | 3D house preview, as in classic (stakes were bunched up in the flat view) | done (not committed) | 2D/3D switch, opens in 3D, choice remembered. Drag turns, Shift+drag / middle / right drag moves, wheel zooms. House picture shows in 2D only. Not yet: classic's saved camera viewpoints. |
 | 4 | Length of an effect dropped on the timeline, and quick ways to make it shorter or longer | done (not committed) | Agreed 2026-12-13. Drop fills to the next effect, else stops at the next timing mark (1 s when no track is on), not the end of the song. Wheel while dragging = one timing mark per notch. Shift+Right / Shift+Left after the drop. Step is 0.25 s with no timing track on. Test: `scripts/verify-length.mjs`. |
+| 8 | Menu bar: File, Edit, View, Playback, Help | done (not committed) | Only working actions. New: Save a copy, previous / next timing mark (Ctrl+Left / Right), Home, shortcuts list, unsaved-changes prompt before closing or switching. Test: `scripts/verify-menu.mjs`. Old Layout button removed; its options are in View. Not yet: true Save As (needs the bridge to save under a new name); Tools / Import / Audio / Settings menus wait for their features. |
+| 9 | Open the real show folder safely (working copy), not only the test sequence | todo | Suggested next. |
+| 10 | Saved camera views for the 3D preview, like classic | todo | |
 
 ## Carried over, not yet approved
 - Re-render only the changed time range after an edit.

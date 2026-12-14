@@ -13,10 +13,14 @@ import { UiIcon } from './effects/icon'
 import { EffectsRow } from './effects/EffectsRow'
 import { EffectsPanel } from './effects/EffectsPanel'
 import { SettingsColumns } from './settings/SettingsColumns'
-import { LayoutMenu, type MenuPanelId } from './layout/LayoutMenu'
 import { PanelButtons, bandCount, snapFor, lite, onModel, type PanelOps, type PanelSnap } from './settings/SettingsColumns'
 import { STATIC_PANELS, type BandId, type PanelId, type StaticPanelId } from './shared/types'
 import { mergeOrder } from './layout/panelDrag'
+import { MenuBar, type BarMenu } from './menus/MenuBar'
+import type { MenuItem } from './menus/ContextMenu'
+import { usePreview3d } from './layout/preview3d'
+import { useHousePicture } from './layout/housePicture'
+import { PANEL_TITLES } from './shared/types'
 import { getLayout, setLayout, onLayoutChanged, sendPlayhead, sendPreviewName, type LayoutPrefs } from './layout/prefs'
 import { EditTools, Transport, type TimelineApi } from './Toolbar'
 
@@ -40,6 +44,16 @@ export function App() {
   const [bandH, setBandH] = useState<number | null>(() => { const v = Number(localStorage.getItem('xl.bandH')); return v >= 110 && v <= 420 ? v : null })
   const [refreshing, setRefreshing] = useState(false)
   const [closeAsk, setCloseAsk] = useState(false)
+  const [pending, setPending] = useState<(() => void) | null>(null) // an action waiting on "save your changes?"
+  const [info, setInfo] = useState<'keys' | 'about' | null>(null)
+  const [three, setThree] = usePreview3d()
+  const [housePic, setHousePic] = useHousePicture()
+  const jumpMark = (dir: 1 | -1) => {
+    const p = playerRef.current, tp = modelRef.current?.timingPts; if (!p || !tp?.length) return
+    const t = p.timeMs; let to: number | undefined
+    if (dir > 0) to = tp.find(x => x > t + 1); else for (let i = tp.length - 1; i >= 0; i--) if (tp[i] < t - 1) { to = tp[i]; break }
+    if (to !== undefined) p.seek(to)
+  }
   const [toast, setToast] = useState('')
   const [error, setError] = useState('')
   const [, force] = useState(0)
@@ -89,6 +103,7 @@ export function App() {
 
   const openSeq = useCallback(async (f: SequenceFile) => {
     setSeq(f); setStage('working'); setProgress(null)
+    try { const r = (JSON.parse(localStorage.getItem('xl.recent') ?? '[]') as string[]).filter(p => p !== f.path); localStorage.setItem('xl.recent', JSON.stringify([f.path, ...r].slice(0, 8))) } catch { /* not important */ }
     playerRef.current?.dispose(); playerRef.current = null; setPlayer(null); setNodes(null)
     modelRef.current?.dispose(); modelRef.current = null; setModel(null); setTlUi(null); setWave(null)
     try {
@@ -211,6 +226,8 @@ export function App() {
       else if (mod && (e.key === '+' || e.key === '=')) { e.preventDefault(); tlApi.current.zoomBy?.(1.4) }
       else if (mod && e.key === '-') { e.preventDefault(); tlApi.current.zoomBy?.(0.7) }
       else if (!mod && e.key.toLowerCase() === 'h') { e.preventDefault(); tlApi.current.hideActiveRow?.() }
+      else if (mod && !e.shiftKey && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) { e.preventDefault(); jumpMark(e.key === 'ArrowRight' ? 1 : -1) }
+      else if (!mod && e.key === 'Home') { e.preventDefault(); playerRef.current?.seek(0) }
       else if (e.shiftKey && !mod && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) { e.preventDefault(); tlApi.current.nudgeEnd?.(e.key === 'ArrowRight' ? 1 : -1) }
       else if (e.key === 'F1') { e.preventDefault(); const f = [...m.selected].map(u => m.get(u))[0]; if (f) setAboutFx(f.name) }
       else if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) { e.preventDefault(); tlApi.current.openMenuAtCursor?.() }
@@ -302,10 +319,105 @@ export function App() {
       {timeline}
     </div>) : null
 
+
+  // ---- menu bar ----
+  const guard = (run: () => void) => { if (dirty) setPending(() => run); else run() }
+  const closeSeq = () => {
+    playerRef.current?.dispose(); playerRef.current = null; setPlayer(null); setNodes(null)
+    modelRef.current?.dispose(); modelRef.current = null; setModel(null); setTlUi(null); setWave(null)
+    setSeq(null); setStage(show ? 'pick' : 'welcome')
+  }
+  const copySeq = async () => {
+    if (!seq) return
+    const r = await window.xl.copySequence(seq.path)
+    if (r && typeof r === 'object') setSaveErr(r.error)
+    else if (r) { setToast('Copy saved as ' + r.replace(/^.*[\\/]/, '')); setTimeout(() => setToast(''), 4000) }
+  }
+  const recent = (() => { try { return (JSON.parse(localStorage.getItem('xl.recent') ?? '[]') as string[]).map(p => show?.sequences.find(s => s.path === p)).filter((s): s is SequenceFile => !!s && s.path !== seq?.path).slice(0, 5) } catch { return [] } })()
+  const ed = !!ready && model.editable, nSel = model?.selected.size ?? 0, one = nSel === 1, T = tlApi.current
+  const pstate = layout.preview === 'window' ? 'window' : previewHidden ? 'closed' : 'docked'
+  const showPreview = (on: boolean) => { setPreviewHidden(!on); if (layout.preview === 'window') changeLayout({ preview: 'docked' }) }
+  const SEP: MenuItem = { sep: true }
+  const menus: BarMenu[] = [
+    { id: 'file', label: 'File', key: 'f', items: [
+      { id: 'open-show', label: 'Open show folder…', icon: 'Open show', onSelect: () => guard(() => void chooseFolder()) },
+      { id: 'open-seq', label: 'Open sequence…', disabled: !show, onSelect: () => guard(closeSeq) },
+      ...recent.map((s, i): MenuItem => ({ id: 'recent-' + i, label: `${i + 1}  ${s.name.replace(/\.xsq$/i, '')}`, onSelect: () => guard(() => void openSeq(s)) })),
+      SEP,
+      { id: 'save', label: 'Save', icon: 'Save', shortcut: 'Ctrl+S', disabled: !ed || !dirty, onSelect: () => void doSave() },
+      { id: 'save-copy', label: dirty ? 'Save a copy… (as last saved)' : 'Save a copy…', disabled: !seq || !ready, onSelect: () => void copySeq() },
+      { id: 'close-seq', label: 'Close sequence', disabled: !seq, onSelect: () => guard(closeSeq) },
+      SEP,
+      { id: 'exit', label: 'Exit', shortcut: 'Alt+F4', onSelect: () => window.close() },
+    ] },
+    { id: 'edit', label: 'Edit', key: 'e', items: [
+      { id: 'undo', label: 'Undo', icon: 'Undo', shortcut: 'Ctrl+Z', disabled: !model?.canUndo, onSelect: () => model?.undo() },
+      { id: 'redo', label: 'Redo', icon: 'Redo', shortcut: 'Ctrl+Y', disabled: !model?.canRedo, onSelect: () => model?.redo() },
+      SEP,
+      { id: 'cut', label: 'Cut', shortcut: 'Ctrl+X', disabled: !ed || !nSel, onSelect: () => T.cut?.() },
+      { id: 'copy', label: 'Copy', shortcut: 'Ctrl+C', disabled: !ready || !nSel, onSelect: () => T.copy?.() },
+      { id: 'paste', label: 'Paste', shortcut: 'Ctrl+V', disabled: !ed, onSelect: () => T.paste?.() },
+      { id: 'duplicate', label: 'Duplicate', shortcut: 'Ctrl+D', disabled: !ed || !nSel, onSelect: () => T.duplicate?.() },
+      { id: 'delete', label: 'Delete', shortcut: 'Del', disabled: !ed || !nSel, onSelect: () => model?.deleteSelected() },
+      { id: 'select-row', label: 'Select all in this row', shortcut: 'Ctrl+A', disabled: !ready, onSelect: () => { const r = T.activeRow?.() ?? -1; if (r >= 0) T.selectAllInRow?.(r) } },
+      SEP,
+      { id: 'longer', label: 'Make longer', shortcut: 'Shift+Right', disabled: !ed || !nSel, onSelect: () => T.nudgeEnd?.(1) },
+      { id: 'shorter', label: 'Make shorter', shortcut: 'Shift+Left', disabled: !ed || !nSel, onSelect: () => T.nudgeEnd?.(-1) },
+      { id: 'snap-start', label: 'Snap start to nearest timing mark', disabled: !ed || !one, onSelect: () => T.snapEdge?.('start') },
+      { id: 'snap-end', label: 'Snap end to nearest timing mark', disabled: !ed || !one, onSelect: () => T.snapEdge?.('end') },
+    ] },
+    { id: 'view', label: 'View', key: 'v', items: [
+      { id: 'zoom-in', label: 'Zoom in', icon: 'Zoom in', shortcut: 'Ctrl++', disabled: !ready, onSelect: () => T.zoomBy?.(1.4) },
+      { id: 'zoom-out', label: 'Zoom out', icon: 'Zoom out', shortcut: 'Ctrl+-', disabled: !ready, onSelect: () => T.zoomBy?.(0.7) },
+      { id: 'zoom-fit', label: 'Fit the whole song', icon: 'Zoom to fit', shortcut: 'Ctrl+0', disabled: !ready, onSelect: () => T.fit?.() },
+      SEP,
+      ...STATIC_PANELS.map((id): MenuItem => ({ id: 'panel-' + id, label: PANEL_TITLES[id] + (layout.panels[id] === 'window' ? '  (in window)' : ''), check: layout.panels[id] !== 'closed', onSelect: () => setPanel(id, layout.panels[id] === 'closed' ? 'docked' : 'closed') })),
+      { id: 'panel-preview', label: 'House preview', check: pstate !== 'closed', onSelect: () => showPreview(pstate === 'closed') },
+      { id: 'panel-all', label: 'Show all panels', onSelect: () => { for (const id of STATIC_PANELS) if (layout.panels[id] !== 'docked') setPanel(id, 'docked'); showPreview(true) } },
+      { id: 'timing-list', label: 'Timing tracks…', icon: 'Timing track', disabled: !ready, onSelect: () => setListOpen(true) },
+      SEP,
+      { id: 'layout-effects-row', label: 'Effects in a row along the top', check: layout.effects === 'row', onSelect: () => changeLayout({ effects: 'row' }) },
+      { id: 'layout-effects-panel', label: 'Effects in a panel on the left', check: layout.effects === 'panel', onSelect: () => changeLayout({ effects: 'panel' }) },
+      { id: 'layout-iconSize-s', label: 'Effect pictures: small', check: layout.iconSize === 's', onSelect: () => changeLayout({ iconSize: 's' }) },
+      { id: 'layout-iconSize-m', label: 'Effect pictures: medium', check: layout.iconSize === 'm', onSelect: () => changeLayout({ iconSize: 'm' }) },
+      { id: 'layout-iconSize-l', label: 'Effect pictures: large', check: layout.iconSize === 'l', onSelect: () => changeLayout({ iconSize: 'l' }) },
+      { id: 'layout-overflow-wrap', label: 'Long effects row: wrap onto another row', check: layout.overflow === 'wrap', onSelect: () => changeLayout({ overflow: 'wrap' }) },
+      { id: 'layout-overflow-scroll', label: 'Long effects row: scroll sideways', check: layout.overflow === 'scroll', onSelect: () => changeLayout({ overflow: 'scroll' }) },
+      SEP,
+      { id: 'layout-preview-docked', label: 'House preview inside the window', check: layout.preview === 'docked', onSelect: () => changeLayout({ preview: 'docked' }) },
+      { id: 'layout-preview-window', label: 'House preview in its own window', check: layout.preview === 'window', onSelect: () => changeLayout({ preview: 'window' }) },
+      { id: 'pv-3d', label: 'House preview in 3D', check: three, onSelect: () => setThree(!three) },
+      { id: 'layout-housePicture', label: 'Show house picture (2D)', check: housePic, onSelect: () => setHousePic(!housePic) },
+    ] },
+    { id: 'playback', label: 'Playback', key: 'p', items: [
+      { id: 'play', label: 'Play or pause', icon: 'Play', shortcut: 'Space', disabled: !ready, onSelect: () => player?.toggle() },
+      { id: 'stop', label: 'Stop', icon: 'Stop', disabled: !ready, onSelect: () => { player?.pause(); player?.seek(0) } },
+      { id: 'to-start', label: 'Back to start', icon: 'Back to start', shortcut: 'Home', disabled: !ready, onSelect: () => player?.seek(0) },
+      SEP,
+      { id: 'prev-mark', label: 'Previous timing mark', shortcut: 'Ctrl+Left', disabled: !ready, onSelect: () => jumpMark(-1) },
+      { id: 'next-mark', label: 'Next timing mark', shortcut: 'Ctrl+Right', disabled: !ready, onSelect: () => jumpMark(1) },
+    ] },
+    { id: 'help', label: 'Help', key: 'h', items: [
+      { id: 'shortcuts', label: 'Keyboard shortcuts', onSelect: () => setInfo('keys') },
+      { id: 'about-fx', label: 'About the selected effect', shortcut: 'F1', disabled: !one, onSelect: () => { const f = model && [...model.selected].map(u => model.get(u))[0]; if (f) setAboutFx(f.name) } },
+      SEP,
+      { id: 'about', label: 'About xLights Modern', onSelect: () => setInfo('about') },
+    ] },
+  ]
+  const KEYS: [string, string][] = [
+    ['Space', 'Play or pause'], ['Home', 'Back to start'], ['Ctrl+Left / Ctrl+Right', 'Previous or next timing mark'],
+    ['Ctrl+Z / Ctrl+Y', 'Undo / redo'], ['Ctrl+S', 'Save'], ['Ctrl+X / C / V', 'Cut / copy / paste'], ['Ctrl+D', 'Duplicate'], ['Delete', 'Delete the selected effects'],
+    ['Ctrl+A', 'Select all effects in the row'], ['Shift+Right / Shift+Left', 'Make the selected effect longer or shorter by one timing mark'],
+    ['Wheel while dragging an effect in', 'Longer or shorter before you drop it'], ['Alt while dragging', 'Ignore timing marks'],
+    ['Ctrl+wheel, Ctrl++ / Ctrl+-', 'Zoom the timeline'], ['Ctrl+0', 'Fit the whole song'], ['Shift+wheel', 'Scroll the timeline sideways'],
+    ['H', 'Hide the current row'], ['F1', 'About the selected effect'], ['Menu key / Shift+F10', 'Open the right-click menu'], ['Alt+F, E, V, P, H', 'Open a menu'], ['Escape', 'Cancel / clear the selection'],
+  ]
+
   return (
     <div className="app">
       <header className="topbar">
         <div className="brand">xLights</div>
+        <MenuBar menus={menus} />
         <div className="crumbs">
           <span>{show?.name ?? 'No show'}</span>
           {seq && <><span className="sep">/</span><strong>{seq.name.replace(/\.xsq$/i, '')}</strong>{dirty && <span className="dirtydot" title="Unsaved changes" />}</>}
@@ -316,12 +428,6 @@ export function App() {
         {ready && <EditTools model={model} snap={snap} setSnap={setSnap} tl={tlApi} />}
         <div className="spacer" />
         {ready && !docked && picker}
-        <LayoutMenu prefs={layout} onChange={changeLayout} previewState={layout.preview === 'window' ? 'window' : previewHidden ? 'closed' : 'docked'}
-          onPanel={(id: MenuPanelId, show) => {
-            if (id === 'preview') { if (show) { setPreviewHidden(false); if (layout.preview === 'window') changeLayout({ preview: 'docked' }) } else { setPreviewHidden(true); if (layout.preview === 'window') changeLayout({ preview: 'docked' }) } }
-            else setPanel(id, show ? 'docked' : 'closed')
-          }}
-          onShowAll={() => { for (const id of STATIC_PANELS) if (layout.panels[id] !== 'docked') setPanel(id, 'docked'); setPreviewHidden(false); if (layout.preview === 'window') changeLayout({ preview: 'docked' }) }} />
         <button className="btn" onClick={chooseFolder}><UiIcon name="Open show" size={16} /> Open show</button>
         {show && <select value={seq?.path ?? ''} onChange={e => { const f = show.sequences.find(s => s.path === e.target.value); if (f) openSeq(f) }}>
           <option value="" disabled>Sequence…</option>
@@ -352,6 +458,15 @@ export function App() {
       {aboutFx && <div className="modalback" onPointerDown={() => setAboutFx(null)}><div className="modal" role="dialog" aria-label="About this effect" onPointerDown={e => e.stopPropagation()}>
         <h2>{aboutFx}</h2>{(() => { const h = helpFor(aboutFx); return <><p><strong>What it does.</strong> {h.what}</p><p><strong>Good for.</strong> {h.when}</p><p><strong>Tip.</strong> {h.tip}</p></> })()}
         <div className="row"><button className="primary" onClick={() => setAboutFx(null)}>Close</button></div></div></div>}
+      {pending && <div className="modalback"><div className="modal" role="dialog" aria-label="Unsaved changes">
+        <h2>Save your changes first?</h2><p>This sequence has changes that have not been saved.</p>
+        <div className="row"><button onClick={() => setPending(null)}>Keep editing</button>
+          <button onClick={() => { const run = pending; setPending(null); run() }}>Discard changes</button>
+          <button className="primary" onClick={async () => { const run = pending; if (await doSave()) { setPending(null); run() } else setPending(null) }}>Save and continue</button></div></div></div>}
+      {info && <div className="modalback" onPointerDown={() => setInfo(null)}><div className={'modal' + (info === 'keys' ? ' keys' : '')} role="dialog" aria-label={info === 'keys' ? 'Keyboard shortcuts' : 'About'} onPointerDown={e => e.stopPropagation()}>
+        {info === 'keys' ? <><h2>Keyboard shortcuts</h2><dl className="keylist">{KEYS.map(([k, d]) => <div key={k}><dt><kbd>{k}</kbd></dt><dd>{d}</dd></div>)}</dl></>
+          : <><h2>xLights Modern</h2><p>A new interface for xLights, built on the xLights core. Version 0.1.0, a work in progress.</p><p>It reads and writes the same show folders and sequences as classic xLights.</p></>}
+        <div className="row"><button className="primary" onClick={() => setInfo(null)}>Close</button></div></div></div>}
       {closeAsk && <div className="modalback"><div className="modal" role="dialog" aria-label="Unsaved changes">
         <h2>Save your changes?</h2><p>This sequence has changes that have not been saved. A backup of the original is kept next to the file when you save.</p>
         <div className="row"><button onClick={() => closeChoice('cancel')}>Keep editing</button>

@@ -4,6 +4,7 @@ import type { XlApi, RenderState, LayoutPrefs, PlayheadMsg, PanelId } from '../s
 const api: XlApi = {
   startupArgs: () => ipcRenderer.invoke('app:args'),
   chooseShowFolder: () => ipcRenderer.invoke('show:choose'),
+  copySequence: p => ipcRenderer.invoke('seq:copy', p),
   loadShow: dir => ipcRenderer.invoke('show:load', dir),
   openSequence: p => ipcRenderer.invoke('seq:open', p),
   render: () => ipcRenderer.invoke('seq:render'),

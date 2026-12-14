@@ -260,3 +260,10 @@ body.panelmove, body.panelmove * { cursor: grabbing !important; user-select: non
 .pvtools .iconbtn { width: 26px; height: 26px; } .pvzoom { min-width: 40px; text-align: center; font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .preview.moved .pvzoom { color: var(--accent); }
 .pvmode { height: 26px; padding: 0 8px; font-size: 11.5px; font-weight: 600; border-color: transparent; background: transparent; color: var(--muted); } .pvmode.on { color: var(--accent); background: var(--accent-bg); border-color: #1d4a35; }
+
+/* menu bar */
+.menubar { display: flex; align-items: center; gap: 0; margin-left: -4px; }
+.mbtn { height: 28px; padding: 0 9px; border: 0; background: none; border-radius: var(--r-sm); color: var(--muted); font-size: 12.5px; }
+.mbtn:hover:not(:disabled), .mbtn.on { background: var(--raised) !important; color: var(--text); }
+.modal.keys { width: 560px; } .keylist { margin: 0 0 16px; max-height: 60vh; overflow-y: auto; } .keylist > div { display: grid; grid-template-columns: 210px 1fr; gap: 12px; padding: 4px 0; border-bottom: 1px solid var(--line2); font-size: 12.5px; }
+.keylist dt, .keylist dd { margin: 0; } .keylist dd { color: var(--muted); } .keylist kbd { font: 11.5px "Cascadia Mono", Consolas, monospace; color: var(--text); }

@@ -43,15 +43,15 @@ export async function runLayout({ launch, ready, check, shots, show, seq }) {
 
     // picture sizes
     for (const [k, px] of [['s', 21], ['m', 28], ['l', 34]]) {
-      await page.click('.layoutmenu .btn'); await page.click(`[data-layout="iconSize:${k}"]`); await page.keyboard.press('Escape')
+      await page.click('[data-menubar="view"]'); await page.click(`[data-menu="layout-iconSize-${k}"]`); await page.waitForTimeout(250)
       const w = await page.locator('.effectsrow .item img').first().evaluate(i => i.width)
       const r = await rowsOf(); check(w === px && Math.max(...r) - Math.min(...r) <= 1, `picture size ${k}: ${w}px, rows ${JSON.stringify(r)}`)
     }
-    await page.click('.layoutmenu .btn'); await page.click('[data-layout="iconSize:m"]'); await page.keyboard.press('Escape')
+    await page.click('[data-menubar="view"]'); await page.click('[data-menu="layout-iconSize-m"]'); await page.waitForTimeout(250)
 
     // layout menu radios
-    await page.click('.layoutmenu .btn')
-    const radios = await page.locator('.menu [role=menuitemradio]').count(), on = await page.locator('.menu [role=menuitemradio][aria-checked=true]').count()
+    await page.click('[data-menubar="view"]')
+    const radios = await page.locator('.ctxmenu [data-menu^="layout-"]:not([data-menu="layout-housePicture"])').count(), on = await page.locator('.ctxmenu [data-menu^="layout-"]:not([data-menu="layout-housePicture"])[aria-checked=true]').count()
     check(radios === 9 && on === 4, `layout menu: ${radios} options, ${on} active (one per group)`)
     await shot('layout-menu.png'); await page.keyboard.press('Escape')
 
@@ -81,20 +81,20 @@ export async function runLayout({ launch, ready, check, shots, show, seq }) {
 
     // scroll option: one line, arrows
     await size(700, 800)
-    await page.click('.layoutmenu .btn'); await page.click('[data-layout="overflow:scroll"]'); await page.keyboard.press('Escape'); await page.waitForTimeout(300)
+    await page.click('[data-menubar="view"]'); await page.click('[data-menu="layout-overflow-scroll"]'); await page.waitForTimeout(250); await page.waitForTimeout(300)
     const sc = await page.evaluate(() => ({ rows: document.querySelectorAll('.erow').length, arrows: document.querySelectorAll('.arrow').length, over: (s => s.scrollWidth > s.clientWidth)(document.querySelector('.scroller')) }))
     check(sc.rows === 0 && sc.arrows === 2 && sc.over, `scroll mode at 700px: ${JSON.stringify(sc)}`)
     const before = await page.locator('.scroller').evaluate(e => e.scrollLeft); await page.click('.arrow[aria-label="Scroll right"]'); await page.waitForTimeout(600)
     check((await page.locator('.scroller').evaluate(e => e.scrollLeft)) > before, 'right arrow scrolls the row')
     await shot('layout-row-scroll.png')
-    await page.click('.layoutmenu .btn'); await page.click('[data-layout="overflow:wrap"]'); await page.keyboard.press('Escape')
+    await page.click('[data-menubar="view"]'); await page.click('[data-menu="layout-overflow-wrap"]'); await page.waitForTimeout(250)
     await size(1440, 900)
 
     // panel layout + persistence across restart
-    await page.click('.layoutmenu .btn'); await page.click('[data-layout="preview:docked"]'); await page.keyboard.press('Escape'); await page.waitForTimeout(300)
+    await page.click('[data-menubar="view"]'); await page.click('[data-menu="layout-preview-docked"]'); await page.waitForTimeout(250); await page.waitForTimeout(300)
     const dh0 = await page.locator('.dockprev .preview canvas').evaluate(c => Math.round(c.getBoundingClientRect().height))
     check(dh0 >= 50, 'docked preview is ' + dh0 + ' px tall at 1440x900 (row + docked)')
-    await page.click('.layoutmenu .btn'); await page.click('[data-layout="effects:panel"]'); await page.keyboard.press('Escape'); await page.waitForTimeout(300)
+    await page.click('[data-menubar="view"]'); await page.click('[data-menu="layout-effects-panel"]'); await page.waitForTimeout(250); await page.waitForTimeout(300)
     const tiles = await page.evaluate(() => { const g = getComputedStyle(document.querySelector('.tiles')).gridTemplateColumns.split(' ').length; const t = document.querySelector('.tile').getBoundingClientRect(); const p = document.querySelector('.effectspanel').getBoundingClientRect(); return { g, th: Math.round(t.height), pw: Math.round(p.width) } })
     check(tiles.g === 4 && tiles.th === 68 && tiles.pw === 320, `effects panel: ${tiles.pw}px wide, ${tiles.g} columns, ${tiles.th}px tiles`)
     check((await page.locator('.dockprev .preview canvas').count()) === 1 && (await page.locator('.stack section').count()) === 4, 'panel + docked preview: preview with transport and one stacked settings panel')
@@ -102,11 +102,11 @@ export async function runLayout({ launch, ready, check, shots, show, seq }) {
     const dh = await page.locator('.dockprev .preview canvas').evaluate(c => Math.round(c.getBoundingClientRect().height))
     check(dh >= 300, 'docked preview is ' + dh + ' px tall at 1440x900 (panel + docked)')
     await shot('layout-panel-docked.png')
-    await page.click('.layoutmenu .btn'); await page.click('[data-layout="preview:window"]'); await page.keyboard.press('Escape'); await page.waitForTimeout(300)
+    await page.click('[data-menubar="view"]'); await page.click('[data-menu="layout-preview-window"]'); await page.waitForTimeout(250); await page.waitForTimeout(300)
     const three = await page.locator('.cols[data-cols="3"] .col').count()
     check(three === 3, `panel + own-window preview: ${three} settings columns`)
     await shot('layout-panel-preview-window.png')
-    await page.click('.layoutmenu .btn'); await page.click('[data-layout="iconSize:l"]'); await page.keyboard.press('Escape')
+    await page.click('[data-menubar="view"]'); await page.click('[data-menu="layout-iconSize-l"]'); await page.waitForTimeout(250)
     await page.waitForTimeout(600)
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().forEach(w => w.destroy())).catch(() => {})
     await new Promise(r => setTimeout(r, 1500))
@@ -143,7 +143,7 @@ export async function runPanels({ launch, ready, check, shots, show, seq }) {
     const none = () => page.evaluate(() => window.__xl.model.select(null))
     const cols = () => page.locator('[data-panel-col]').count()
     const widths = () => page.evaluate(() => [...document.querySelectorAll('[data-panel-col]')].map(e => Math.round(e.getBoundingClientRect().width)))
-    const menu = async fn => { await page.click('.layoutmenu .btn'); await fn(); await page.keyboard.press('Escape'); await wait(250) }
+    const menu = async fn => { await page.click('[data-menubar="view"]'); await fn(); if (await page.locator('.ctxmenu').count()) await page.keyboard.press('Escape'); await wait(250) }
     const panelWin = id => app.windows().find(w => w.url().includes('panel.html') && decodeURIComponent(w.url()).includes('id=' + id))
     const waitWin = async id => { for (let i = 0; i < 60 && !panelWin(id); i++) await wait(250); return panelWin(id) }
     const prefs = () => page.evaluate(() => window.xl.getLayout())
@@ -157,9 +157,9 @@ export async function runPanels({ launch, ready, check, shots, show, seq }) {
       const w = await widths(), total = w.reduce((a, b) => a + b, 0)
       check((await cols()) === 3 && Math.max(...w) - Math.min(...w) <= 2 && total > 900, `close ${id}: 3 columns share the width equally (${w.join('/')})`)
       check((await prefs()).panels[id] === 'closed', `${id} is closed in the saved layout`)
-      await page.click('.layoutmenu .btn')
-      check((await page.locator(`[data-panel="${id}"]`).getAttribute('aria-checked')) === 'false', `Layout menu: ${id} unticked`)
-      await page.click(`[data-panel="${id}"]`); await page.keyboard.press('Escape'); await wait(300)
+      await page.click('[data-menubar="view"]')
+      check((await page.locator(`[data-menu="panel-${id}"]`).getAttribute('aria-checked')) === 'false', `Layout menu: ${id} unticked`)
+      await page.click(`[data-menu="panel-${id}"]`); await page.waitForTimeout(250); await wait(300)
       check((await cols()) === 4 && (await prefs()).panels[id] === 'docked', `Layout menu brings ${id} back`)
     }
     // close all four: band collapses, timeline grows
@@ -169,12 +169,12 @@ export async function runPanels({ launch, ready, check, shots, show, seq }) {
     const tlH1 = await page.locator('.tlpanel').evaluate(e => Math.round(e.getBoundingClientRect().height))
     check((await page.locator('.band').count()) === 0 && tlH1 > tlH0 + 100, `all panels closed: settings band gone, timeline ${tlH0} -> ${tlH1} px tall`)
     await page.screenshot({ path: path.join(shots, 'layout-panels-closed.png') })
-    await menu(async () => { await page.click('[data-panel="all"]') })
+    await menu(async () => { await page.click('[data-menu="panel-all"]'); await page.waitForTimeout(250) })
     check((await cols()) === 4 && (await page.locator('.dockprev').count()) === 1, 'Show all panels restores the four panels and the preview')
     // preview panel buttons: close hides, menu brings it back
     await page.click('.dockprev [data-panel-close]'); await wait(300)
     check((await page.locator('.dockprev').count()) === 0, 'House preview X hides the docked preview')
-    await page.click('.layoutmenu .btn'); await page.click('[data-panel="preview"]'); await page.keyboard.press('Escape'); await wait(300)
+    await page.click('[data-menubar="view"]'); await page.click('[data-menu="panel-preview"]'); await page.waitForTimeout(250); await wait(300)
     check((await page.locator('.dockprev').count()) === 1, 'House preview comes back from the Layout menu')
 
     await sel(distinct[0].uid); await wait(400)
@@ -184,8 +184,8 @@ export async function runPanels({ launch, ready, check, shots, show, seq }) {
     const lw = await waitWin('layer')
     await wait(500)
     check((await cols()) === 2 && (await prefs()).panels.colours === 'window', 'docked Colours column disappears while it is in a window')
-    await page.click('.layoutmenu .btn')
-    check(/in window/.test(await page.locator('[data-panel="colours"]').innerText()), 'Layout menu notes "in window"'); await page.keyboard.press('Escape')
+    await page.click('[data-menubar="view"]')
+    check(/in window/.test(await page.locator('[data-menu="panel-colours"]').innerText()), 'Layout menu notes "in window"'); await page.keyboard.press('Escape')
     await wait(300); await sel(distinct[0].uid); await wait(700)
     const startOf = async () => (await lw.locator('.ctl', { hasText: 'Starts' }).innerText()).replace(/\s+/g, ' ')
     const s1 = await startOf()

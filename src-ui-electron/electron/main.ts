@@ -247,6 +247,13 @@ function registerIpc(): void {
     return ok
   })
   ipcMain.handle('edit:save', doSave)
+  ipcMain.handle('seq:copy', async (_e, p: string) => {
+    if (typeof p !== 'string' || !/\.xsq$/i.test(p) || !fs.existsSync(p)) return { error: 'The sequence file was not found.' }
+    const r = await dialog.showSaveDialog(win!, { title: 'Save a copy of this sequence', defaultPath: p.replace(/\.xsq$/i, ' copy.xsq'), filters: [{ name: 'xLights sequence', extensions: ['xsq'] }] })
+    if (r.canceled || !r.filePath) return null
+    if (path.resolve(r.filePath).toLowerCase() === path.resolve(p).toLowerCase()) return { error: 'Choose a different name for the copy.' }
+    try { fs.copyFileSync(p, r.filePath); return r.filePath } catch (e) { return { error: String((e as Error).message ?? e) } }
+  })
   ipcMain.handle('edit:save-error', () => lastSaveError)
   ipcMain.handle('app:close-decision', async (_e, action: 'save' | 'discard' | 'cancel') => {
     if (action === 'cancel') return { closed: false }

@@ -153,6 +153,7 @@ try {
   }
 
   // house picture behind the docked preview
+  await E(() => { localStorage.setItem('xl.preview3d', '0'); window.dispatchEvent(new Event('xl-preview3d')) }); await page.waitForTimeout(400) // the picture is flat, so it only shows in the 2D view
   await E(() => window.xl.setLayout({ preview: 'docked' })); await wait(1200)
   const pic = page.locator('[data-testid=house-picture]')
   if (await pic.count()) {
@@ -160,9 +161,9 @@ try {
     const box = await pic.evaluate(i => { const r = i.getBoundingClientRect(), p = i.parentElement.getBoundingClientRect(); return { w: Math.round(r.width), h: Math.round(r.height), nat: i.naturalWidth, vis: getComputedStyle(i).display !== 'none', inside: r.right > p.left && r.left < p.right && r.bottom > p.top && r.top < p.bottom } })
     check(box.nat > 0 && box.vis && box.w > 20 && box.inside, 'house picture is drawn behind the docked preview: ' + JSON.stringify(box))
     await page.locator('.dockprev').screenshot({ path: path.join(shots, 'layout-preview-background.png') })
-    await page.click('.layoutmenu .btn'); await page.click('[data-layout=housePicture]'); await page.keyboard.press('Escape'); await wait(500)
+    await page.click('[data-menubar="view"]'); await page.click('[data-menu="layout-housePicture"]'); await page.waitForTimeout(250); await wait(500)
     check((await page.locator('[data-testid=house-picture]').count()) === 0, 'Layout > Show house picture off hides it')
-    await page.click('.layoutmenu .btn'); await page.click('[data-layout=housePicture]'); await page.keyboard.press('Escape'); await wait(500)
+    await page.click('[data-menubar="view"]'); await page.click('[data-menu="layout-housePicture"]'); await page.waitForTimeout(250); await wait(500)
     check((await page.locator('[data-testid=house-picture]').count()) === 1, 'Layout > Show house picture on shows it again')
     await sel(A1.uid); await wait(400)
   } else console.log('  info  no house picture', JSON.stringify(await E(() => window.xl.getPreviewNodes().then(n => n && { u: n.backgroundUrl, w: n.previewWidth, a: n.backgroundAlpha, p: n.preview }))), 'img tags', await page.locator('img.pvbg').count())
