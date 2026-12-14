@@ -15,6 +15,7 @@ Status: `todo`, `doing`, `done (not committed)`, `done`.
 | 8 | Menu bar: File, Edit, View, Playback, Help | done (not committed) | Only working actions. New: Save a copy, previous / next timing mark (Ctrl+Left / Right), Home, shortcuts list, unsaved-changes prompt before closing or switching. Test: `scripts/verify-menu.mjs`. Old Layout button removed; its options are in View. Not yet: true Save As (needs the bridge to save under a new name); Tools / Import / Audio / Settings menus wait for their features. |
 | 9 | Open the real show folder safely (working copy), not only the test sequence | todo | Suggested next. |
 | 10 | Saved camera views for the 3D preview, like classic | todo | |
+| 11 | Effects row: collapse to one row, expand to all rows | done (not committed) | Arrow button at the right end of the row; same setting as View > Effects row. Remembered between sessions. Checked in `scripts/verify-layout.mjs`. |
 
 ## Carried over, not yet approved
 - Re-render only the changed time range after an edit.

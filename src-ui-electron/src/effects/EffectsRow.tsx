@@ -8,9 +8,9 @@ import type { DropBus } from '../Timeline'
 
 const GAP = 4, PAD = 7
 
-export function EffectsRow({ names, editable, selected, onSelect, bus, prefs, query, setQuery }: {
+export function EffectsRow({ names, editable, selected, onSelect, bus, prefs, query, setQuery, onOverflow }: {
   names: string[]; editable: boolean; selected: string | null; onSelect: (n: string | null) => void; bus: MutableRefObject<DropBus>
-  prefs: LayoutPrefs; query: string; setQuery: (q: string) => void
+  prefs: LayoutPrefs; query: string; setQuery: (q: string) => void; onOverflow: (o: LayoutPrefs['overflow']) => void
 }) {
   const pic = ICON_PX[prefs.iconSize], cell = pic + PAD * 2
   const area = useRef<HTMLDivElement>(null)
@@ -56,6 +56,11 @@ export function EffectsRow({ names, editable, selected, onSelect, bus, prefs, qu
             return <div key={r} className="erow" style={{ gridTemplateColumns: stretch ? `repeat(${n}, minmax(0, 1fr))` : `repeat(${n}, ${cell}px)` }}>{items.map(btn)}</div>
           })}
       </div>
+      <button className={'fxfold' + (scroll ? '' : ' open')} data-testid="effects-fold" aria-expanded={!scroll} style={{ height: cell }}
+        title={scroll ? 'Show all effects (several rows)' : 'Collapse to one row'} aria-label={scroll ? 'Show all effects' : 'Collapse effects to one row'}
+        onClick={() => onOverflow(scroll ? 'wrap' : 'scroll')}>
+        <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 5l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>
+      </button>
       {overlay}
     </div>
   )

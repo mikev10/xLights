@@ -314,7 +314,7 @@ export function App() {
   const bandPx = bandH ?? 150 // constant: a band that resizes on selection would shift the timeline under the pointer mid-click
   const lower = ready ? (
     <div className={'lower' + (compact && band ? ' compact' : '')} style={{ ['--bandh' as string]: bandPx + 'px', gridTemplateRows: band && compact ? 'auto 5px minmax(0,1fr)' : band ? `minmax(0,1fr) 5px ${tlH}px` : layout.effects === 'row' ? 'auto 0px minmax(0,1fr)' : '0px 0px minmax(0,1fr)' }}>
-      <div className="top">{layout.effects === 'row' && <EffectsRow {...effectProps} prefs={layout} />}{band}</div>
+      <div className="top">{layout.effects === 'row' && <EffectsRow {...effectProps} prefs={layout} onOverflow={o => changeLayout({ overflow: o })} />}{band}</div>
       <div className="splitter" onPointerDown={band ? dragSplit('y') : undefined} style={band ? undefined : { height: 0, overflow: 'hidden' }} />
       {timeline}
     </div>) : null
@@ -381,8 +381,8 @@ export function App() {
       { id: 'layout-iconSize-s', label: 'Effect pictures: small', check: layout.iconSize === 's', onSelect: () => changeLayout({ iconSize: 's' }) },
       { id: 'layout-iconSize-m', label: 'Effect pictures: medium', check: layout.iconSize === 'm', onSelect: () => changeLayout({ iconSize: 'm' }) },
       { id: 'layout-iconSize-l', label: 'Effect pictures: large', check: layout.iconSize === 'l', onSelect: () => changeLayout({ iconSize: 'l' }) },
-      { id: 'layout-overflow-wrap', label: 'Long effects row: wrap onto another row', check: layout.overflow === 'wrap', onSelect: () => changeLayout({ overflow: 'wrap' }) },
-      { id: 'layout-overflow-scroll', label: 'Long effects row: scroll sideways', check: layout.overflow === 'scroll', onSelect: () => changeLayout({ overflow: 'scroll' }) },
+      { id: 'layout-overflow-wrap', label: 'Effects row: show all (several rows)', check: layout.overflow === 'wrap', onSelect: () => changeLayout({ overflow: 'wrap' }) },
+      { id: 'layout-overflow-scroll', label: 'Effects row: one row', check: layout.overflow === 'scroll', onSelect: () => changeLayout({ overflow: 'scroll' }) },
       SEP,
       { id: 'layout-preview-docked', label: 'House preview inside the window', check: layout.preview === 'docked', onSelect: () => changeLayout({ preview: 'docked' }) },
       { id: 'layout-preview-window', label: 'House preview in its own window', check: layout.preview === 'window', onSelect: () => changeLayout({ preview: 'window' }) },

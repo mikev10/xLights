@@ -88,6 +88,12 @@ export async function runLayout({ launch, ready, check, shots, show, seq }) {
     check((await page.locator('.scroller').evaluate(e => e.scrollLeft)) > before, 'right arrow scrolls the row')
     await shot('layout-row-scroll.png')
     await page.click('[data-menubar="view"]'); await page.click('[data-menu="layout-overflow-wrap"]'); await page.waitForTimeout(250)
+    // the button at the end of the row collapses it to one row and expands it again
+    const fh = () => page.evaluate(() => ({ h: document.querySelector('.effectsrow').getBoundingClientRect().height, rows: document.querySelectorAll('.erow').length, one: !!document.querySelector('.scrollrow') }))
+    const f0 = await fh(); await page.click('[data-testid=effects-fold]'); await page.waitForTimeout(250); const f1 = await fh()
+    await page.click('[data-testid=effects-fold]'); await page.waitForTimeout(250); const f2 = await fh()
+    check(f0.rows > 1 && f1.one && f1.h < f0.h - 30 && f2.rows === f0.rows && f2.h === f0.h, `fold button: ${f0.rows} rows ${Math.round(f0.h)}px -> one row ${Math.round(f1.h)}px -> ${f2.rows} rows`)
+    await page.click('[data-testid=effects-fold]'); await page.waitForTimeout(250); await page.screenshot({ path: path.join(shots, 'effects-one-row.png') }); await page.click('[data-testid=effects-fold]'); await page.waitForTimeout(250)
     await size(1440, 900)
 
     // panel layout + persistence across restart

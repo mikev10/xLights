@@ -267,3 +267,7 @@ body.panelmove, body.panelmove * { cursor: grabbing !important; user-select: non
 .mbtn:hover:not(:disabled), .mbtn.on { background: var(--raised) !important; color: var(--text); }
 .modal.keys { width: 560px; } .keylist { margin: 0 0 16px; max-height: 60vh; overflow-y: auto; } .keylist > div { display: grid; grid-template-columns: 210px 1fr; gap: 12px; padding: 4px 0; border-bottom: 1px solid var(--line2); font-size: 12.5px; }
 .keylist dt, .keylist dd { margin: 0; } .keylist dd { color: var(--muted); } .keylist kbd { font: 11.5px "Cascadia Mono", Consolas, monospace; color: var(--text); }
+
+/* effects row: collapse to one row / expand to all */
+.fxfold { flex: none; width: 26px; padding: 0; display: grid; place-items: center; background: transparent; border: 1px solid var(--line); border-radius: var(--r-sm); color: var(--muted); }
+.fxfold:hover { background: var(--raised); color: var(--text); } .fxfold svg { transition: transform .12s; } .fxfold.open svg { transform: rotate(180deg); }
