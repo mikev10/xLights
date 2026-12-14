@@ -177,6 +177,26 @@ export function Preview({ player, nodes }: { player: Player; nodes: PreviewNodes
     }
     const onDbl = (e: MouseEvent) => { if (!(e.target as HTMLElement).closest('.pvtools')) fit() }
     const onMenu = (e: Event) => e.preventDefault()
+    // keyboard, while the pointer is over the preview (always, in the preview's own window): + and - zoom, 0 fits,
+    // arrows move the view; in 3D the arrows turn it and Shift+arrows move it, the same split as drag and Shift+drag
+    let over = false
+    const onEnter = () => { over = true }, onLeave = () => { over = false }
+    const onKey = (e: KeyboardEvent) => {
+      if (!over && document.querySelector('.tlpanel')) return
+      const t = e.target as HTMLElement
+      if (e.ctrlKey || e.metaKey || e.altKey || t instanceof HTMLInputElement || t instanceof HTMLSelectElement || t instanceof HTMLTextAreaElement) return
+      const ax = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0, ay = e.key === 'ArrowUp' ? -1 : e.key === 'ArrowDown' ? 1 : 0
+      if (e.key === '+' || e.key === '=') zoomAt(1.25)
+      else if (e.key === '-' || e.key === '_') zoomAt(0.8)
+      else if (e.key === '0') fit()
+      else if (ax || ay) {
+        if (three && !e.shiftKey) { yaw -= ax * 0.08; pitch = Math.max(-1.45, Math.min(1.45, pitch + ay * 0.08)) }
+        else { const d = 60 * dprNow(); panX -= ax * d; panY -= ay * d } // the view moves the way the arrow points
+        apply()
+      } else return
+      e.preventDefault(); e.stopPropagation()
+    }
+    host.addEventListener('pointerenter', onEnter); host.addEventListener('pointerleave', onLeave); window.addEventListener('keydown', onKey, true)
     host.addEventListener('wheel', onWheel, { passive: false }); host.addEventListener('pointerdown', onDown); host.addEventListener('dblclick', onDbl); host.addEventListener('contextmenu', onMenu)
     viewApi.current = { zoomIn: () => zoomAt(1.25), zoomOut: () => zoomAt(0.8), fit }
 
@@ -218,7 +238,7 @@ export function Preview({ player, nodes }: { player: Player; nodes: PreviewNodes
       let lit = 0; for (let i = 0; i < px.length; i += 4) if (px[i] > 60 || px[i + 1] > 60 || px[i + 2] > 60) lit++
       return { w, h, lit, frame: lastFrame }
     }, view: () => ({ zoom, panX, panY, yaw, pitch, three, depth: maxZ - minZ }), dot: () => ({ pxPerUnit, dpr: window.devicePixelRatio || 1, sizes: [...new Set(sizes)] }), forceDraw: () => { dirty = true } }
-    return () => { cancelAnimationFrame(raf); host.removeEventListener('wheel', onWheel); host.removeEventListener('pointerdown', onDown); host.removeEventListener('dblclick', onDbl); host.removeEventListener('contextmenu', onMenu); img?.removeEventListener('load', onImg); ro.disconnect(); unsub(); gl.deleteBuffer(pb); gl.deleteBuffer(cb); gl.deleteBuffer(sb); gl.deleteVertexArray(vao); gl.deleteProgram(prog) }
+    return () => { cancelAnimationFrame(raf); host.removeEventListener('wheel', onWheel); host.removeEventListener('pointerdown', onDown); host.removeEventListener('dblclick', onDbl); host.removeEventListener('contextmenu', onMenu); host.removeEventListener('pointerenter', onEnter); host.removeEventListener('pointerleave', onLeave); window.removeEventListener('keydown', onKey, true); img?.removeEventListener('load', onImg); ro.disconnect(); unsub(); gl.deleteBuffer(pb); gl.deleteBuffer(cb); gl.deleteBuffer(sb); gl.deleteVertexArray(vao); gl.deleteProgram(prog) }
   }, [player, nodes, picUrl, three])
 
   return (
@@ -227,10 +247,10 @@ export function Preview({ player, nodes }: { player: Player; nodes: PreviewNodes
       <canvas ref={canvas} />
       <div className="pvtools" data-testid="preview-tools">
         <button className={'pvmode' + (three ? ' on' : '')} data-testid="preview-3d" aria-pressed={three} title={three ? '3D view: drag to turn, Shift+drag or right-drag to move. Click for the flat view.' : 'Flat view: drag to move. Click for the 3D view.'} onClick={flip}>{three ? '3D' : '2D'}</button>
-        <button className="iconbtn" title="Zoom out (or roll the mouse wheel)" aria-label="Zoom out" onClick={() => viewApi.current.zoomOut()}><UiIcon name="Zoom out" size={15} /></button>
+        <button className="iconbtn" title="Zoom out (- key, or roll the mouse wheel)" aria-label="Zoom out" onClick={() => viewApi.current.zoomOut()}><UiIcon name="Zoom out" size={15} /></button>
         <span ref={zoomLabel} className="pvzoom" title="Zoom level">100%</span>
-        <button className="iconbtn" title="Zoom in (or roll the mouse wheel)" aria-label="Zoom in" onClick={() => viewApi.current.zoomIn()}><UiIcon name="Zoom in" size={15} /></button>
-        <button className="iconbtn" title="Show the whole house (or double-click the preview)" aria-label="Show the whole house" onClick={() => viewApi.current.fit()}><UiIcon name="Zoom to fit" size={15} /></button>
+        <button className="iconbtn" title="Zoom in (+ key, or roll the mouse wheel)" aria-label="Zoom in" onClick={() => viewApi.current.zoomIn()}><UiIcon name="Zoom in" size={15} /></button>
+        <button className="iconbtn" title="Show the whole house (0 key, or double-click the preview)" aria-label="Show the whole house" onClick={() => viewApi.current.fit()}><UiIcon name="Zoom to fit" size={15} /></button>
       </div>
       {nodes.placeholder && <div className="badge">Placeholder layout - model geometry not available from addon</div>}
     </div>

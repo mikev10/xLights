@@ -38,6 +38,12 @@ try {
   check(v3.zoom < v2.zoom && v4.zoom === 1 && v4.panX === 0 && v4.panY === 0, 'buttons: zoom out works and "show the whole house" resets')
   await pv.mouse.move(700, 300); await pv.mouse.wheel(0, -300); await pv.mouse.dblclick(700, 300); const v5 = await pv.evaluate(() => window.__xlPreview.view())
   check(v5.zoom === 1 && v5.panX === 0, 'double-click resets')
+  // keyboard in 2D: + and - zoom, arrows move, 0 fits
+  await pv.keyboard.press('+'); await pv.keyboard.press('+'); const k1 = await pv.evaluate(() => window.__xlPreview.view())
+  await pv.keyboard.press('-'); const k2 = await pv.evaluate(() => window.__xlPreview.view())
+  await pv.keyboard.press('ArrowRight'); await pv.keyboard.press('ArrowDown'); const k3 = await pv.evaluate(() => window.__xlPreview.view())
+  await pv.keyboard.press('0'); const k4 = await pv.evaluate(() => window.__xlPreview.view())
+  check(Math.abs(k1.zoom - 1.5625) < 0.01 && Math.abs(k2.zoom - 1.25) < 0.01 && k3.panX < k2.panX && k3.panY < k2.panY && k4.zoom === 1 && k4.panX === 0, `keys: + twice ${k1.zoom.toFixed(2)}x, - ${k2.zoom.toFixed(2)}x, arrows move the view, 0 fits`)
   // 3D: drag turns, Shift+drag moves, the choice is remembered
   await pv.click('[data-testid="preview-3d"]'); await pv.waitForTimeout(500)
   const t0 = await pv.evaluate(() => window.__xlPreview.view())
@@ -46,6 +52,8 @@ try {
   await pv.keyboard.down('Shift'); await pv.mouse.move(600, 350); await pv.mouse.down(); await pv.mouse.move(640, 380, { steps: 4 }); await pv.mouse.up(); await pv.keyboard.up('Shift')
   const t2 = await pv.evaluate(() => ({ ...window.__xlPreview.view(), saved: localStorage.getItem('xl.preview3d') }))
   check(t0.three && t1.yaw !== t0.yaw && t1.pitch !== t0.pitch && t1.panX === t0.panX && Math.round(t2.panX - t1.panX) === 40 && t2.yaw === t1.yaw && t2.saved === '1', `3D: drag turns the view (yaw ${t1.yaw.toFixed(2)}, pitch ${t1.pitch.toFixed(2)}), Shift+drag moves it, choice saved`)
+  const q0 = await pv.evaluate(() => window.__xlPreview.view()); await pv.keyboard.press('ArrowLeft'); await pv.keyboard.press('Shift+ArrowLeft'); const q1 = await pv.evaluate(() => window.__xlPreview.view())
+  check(q1.yaw !== q0.yaw && q1.panX > q0.panX, 'keys in 3D: an arrow turns the view, Shift+arrow moves it')
   await pv.waitForTimeout(300); await pv.screenshot({ path: path.join(root, 'screenshots', 'pv-3d-turned.png') })
   const lit3 = await pv.evaluate(() => window.__xlPreview.readPixels().lit)
   check(lit3 > 2000, `3D view draws the lit show (${lit3} lit pixels)`)

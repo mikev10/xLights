@@ -410,6 +410,7 @@ export function App() {
     ['Ctrl+A', 'Select all effects in the row'], ['Shift+Right / Shift+Left', 'Make the selected effect longer or shorter by one timing mark'],
     ['Wheel while dragging an effect in', 'Longer or shorter before you drop it'], ['Alt while dragging', 'Ignore timing marks'],
     ['Ctrl+wheel, Ctrl++ / Ctrl+-', 'Zoom the timeline'], ['Ctrl+0', 'Fit the whole song'], ['Shift+wheel', 'Scroll the timeline sideways'],
+    ['Over the house preview: + / -', 'Zoom the preview in or out'], ['Over the house preview: 0', 'Show the whole house'], ['Over the house preview: arrows', 'Move the view (2D) or turn it (3D); Shift+arrows move it in 3D'],
     ['H', 'Hide the current row'], ['F1', 'About the selected effect'], ['Menu key / Shift+F10', 'Open the right-click menu'], ['Alt+F, E, V, P, H', 'Open a menu'], ['Escape', 'Cancel / clear the selection'],
   ]
 
